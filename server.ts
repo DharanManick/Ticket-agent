@@ -12,6 +12,7 @@ import dotenv from 'dotenv';
 import nodemailer from 'nodemailer';
 import alertController from './src/alertController';
 import { AI_CONFIG } from './src/aiConfig';
+import { getDataDir, getDataFilePath, loadJsonStore, saveJsonStore } from './lib/persistence';
 
 // Global resilience handlers to prevent unexpected background sweep rejections from crashing the server
 process.on('uncaughtException', (err) => {
@@ -139,8 +140,8 @@ export function getInitialSampleIncidents(): ActivityIncident[] {
 
 const defaultActivityIncidents: ActivityIncident[] = [];
 
-let currentActivityReferences: ActivityLogReference[] = [...defaultActivityReferences];
-let currentActivityIncidents: ActivityIncident[] = [...defaultActivityIncidents];
+let currentActivityReferences: ActivityLogReference[] = loadJsonStore<ActivityLogReference[]>('activity_references.json', [...defaultActivityReferences]);
+let currentActivityIncidents: ActivityIncident[] = loadJsonStore<ActivityIncident[]>('activity_incidents.json', [...defaultActivityIncidents]);
 
 
 dotenv.config();
@@ -469,15 +470,15 @@ async function callGeminiGenerateWithFallback(
   return null;
 }
 
-// Memory caching for processed audits & customized rules
-let currentRules: AuditRule[] = [...defaultAuditRules];
-let currentCiCombinations: CiCombination[] = [...defaultCiCombinations];
-let currentResolutionQuestions: string[] = [...defaultResolutionQuestions];
-let currentOverallRules: OverallTicketAuditRule[] = [...defaultOverallRules];
-let processedReportsCache: TicketAuditReport[] = [];
+// Persistent disk-backed stores + memory caching for processed audits & customized rules
+let currentRules: AuditRule[] = loadJsonStore<AuditRule[]>('audit_rules.json', [...defaultAuditRules]);
+let currentCiCombinations: CiCombination[] = loadJsonStore<CiCombination[]>('ci_combinations.json', [...defaultCiCombinations]);
+let currentResolutionQuestions: string[] = loadJsonStore<string[]>('resolution_questions.json', [...defaultResolutionQuestions]);
+let currentOverallRules: OverallTicketAuditRule[] = loadJsonStore<OverallTicketAuditRule[]>('overall_rules.json', [...defaultOverallRules]);
+let processedReportsCache: TicketAuditReport[] = loadJsonStore<TicketAuditReport[]>('processed_reports_cache.json', []);
 let masterLiveTickets: Ticket[] = [];
-let masterReportsCache: TicketAuditReport[] = [];
-let currentKnowledgeArticles = [...defaultKnowledgeArticles];
+let masterReportsCache: TicketAuditReport[] = loadJsonStore<TicketAuditReport[]>('master_reports_cache.json', [...processedReportsCache]);
+let currentKnowledgeArticles = loadJsonStore('knowledge_articles.json', [...defaultKnowledgeArticles]);
 
 let auditProgress = {
   active: false,
@@ -1159,7 +1160,7 @@ export const MANDATORY_METRIC_DEFINITIONS: MandatoryMetricDef[] = [
   { id: 'resolutionDescription', name: 'Resolution Description Content & Quality', category: 'Documentation', description: 'LLM audit of resolution validity against ServiceNow KB Article, activity logs, and technical symptoms. (8-point structure is advisory/amber).', weight: 2 }
 ];
 
-const mandatoryMetricsConfigPath = path.join(process.cwd(), 'mandatory_metrics_config.json');
+const mandatoryMetricsConfigPath = getDataFilePath('mandatory_metrics_config.json');
 let mandatoryMetricsConfig: Record<string, Record<string, boolean>> = {
   DEFAULT: {
     affectedCi: true,
@@ -1179,14 +1180,10 @@ let mandatoryMetricsConfig: Record<string, Record<string, boolean>> = {
 };
 
 function loadMandatoryMetricsConfig() {
-  try {
-    if (fs.existsSync(mandatoryMetricsConfigPath)) {
-      const raw = fs.readFileSync(mandatoryMetricsConfigPath, 'utf8');
-      mandatoryMetricsConfig = JSON.parse(raw);
-    }
-  } catch (e) {
-    console.warn('[Mandatory Metrics Config] Could not load from disk, using defaults.');
-  }
+  mandatoryMetricsConfig = loadJsonStore<Record<string, Record<string, boolean>>>(
+    'mandatory_metrics_config.json',
+    mandatoryMetricsConfig
+  );
 }
 loadMandatoryMetricsConfig();
 
@@ -1870,7 +1867,7 @@ AUDIT REQUIREMENTS:
             const articleContent = `${a.title}\n${a.summary}\n${a.approvedSteps.join('\n')}`;
             const simRes = await calculateSemanticSimilarity(incidentDesc, articleContent);
             if (simRes.similarity > bestSim) {
-              simRes.similarity;
+              bestSim = simRes.similarity;
               bestArticle = a;
             }
           }
@@ -4088,6 +4085,7 @@ app.post('/api/knowledge-articles', async (req, res) => {
     } else {
       currentKnowledgeArticles.push(newArticle);
     }
+    saveJsonStore('knowledge_articles.json', currentKnowledgeArticles);
 
     // Index into vectorDb for RAG search
     const text = `${newArticle.title}\n${newArticle.summary}\n${newArticle.approvedSteps.join('\n')}`;
@@ -4113,6 +4111,7 @@ app.post('/api/knowledge-articles/delete', (req, res) => {
   const idStr = String(id).toLowerCase().trim();
   currentKnowledgeArticles = currentKnowledgeArticles.filter(a => a.id.toLowerCase() !== idStr);
   vectorDb.records = vectorDb.records.filter(r => r.id.toLowerCase() !== idStr);
+  saveJsonStore('knowledge_articles.json', currentKnowledgeArticles);
   
   res.json({ success: true, message: 'Article pruned from Vector DB.' });
 });
@@ -4660,11 +4659,8 @@ app.post('/api/mandatory-metrics', async (req, res) => {
       };
     }
 
-    try {
-      fs.writeFileSync(mandatoryMetricsConfigPath, JSON.stringify(mandatoryMetricsConfig, null, 2), 'utf8');
+    if (saveJsonStore('mandatory_metrics_config.json', mandatoryMetricsConfig)) {
       console.log('[Mandatory Metrics Config] Persisted updated configuration successfully.');
-    } catch (writeErr) {
-      console.error('Error persisting mandatory metrics config:', writeErr);
     }
 
     // Instantly transform masterReportsCache, processedReportsCache, and auditedTicketReportsMap in 1ms
@@ -4675,6 +4671,8 @@ app.post('/api/mandatory-metrics', async (req, res) => {
       } else {
         processedReportsCache = masterReportsCache;
       }
+      saveJsonStore('master_reports_cache.json', masterReportsCache);
+      saveJsonStore('processed_reports_cache.json', processedReportsCache);
       console.log(`[Mandatory Metrics Config] Instantly re-scored ${masterReportsCache.length} tickets (${processedReportsCache.length} in Workspace Checklist).`);
     }
 
@@ -4789,6 +4787,12 @@ app.post('/api/servicenow/incident/update-kb', async (req, res) => {
       if (reAudited) {
         processedReportsCache[targetIdx] = reAudited;
         updatedReport = reAudited;
+        const masterIdx = masterReportsCache.findIndex(r => r.ticket.incNumber.toUpperCase() === cleanInc.toUpperCase());
+        if (masterIdx !== -1) {
+          masterReportsCache[masterIdx] = reAudited;
+          saveJsonStore('master_reports_cache.json', masterReportsCache);
+        }
+        saveJsonStore('processed_reports_cache.json', processedReportsCache);
       }
     }
 
@@ -4823,7 +4827,7 @@ export interface FetchLogEntry {
   details?: string;
 }
 
-let fetchHistoryLogs: FetchLogEntry[] = [];
+let fetchHistoryLogs: FetchLogEntry[] = loadJsonStore<FetchLogEntry[]>('fetch_history_logs.json', []);
 
 function addFetchLog(entry: Omit<FetchLogEntry, 'id'>) {
   const logEntry: FetchLogEntry = {
@@ -4834,6 +4838,7 @@ function addFetchLog(entry: Omit<FetchLogEntry, 'id'>) {
   if (fetchHistoryLogs.length > 100) {
     fetchHistoryLogs.pop();
   }
+  saveJsonStore('fetch_history_logs.json', fetchHistoryLogs);
   return logEntry;
 }
 
@@ -4956,49 +4961,33 @@ function addBackgroundLog(msg: string) {
   broadcastSSE('background_log', { log: timestamped, lastSyncInfo });
 }
 
-// Setup ignored path for ServiceNow config to prevent triggering local HMR watchers (Vite / nodemon / ts-node-dev)
-let cacheDir = path.join(process.cwd(), 'node_modules', '.cache', 'servicenow');
-try {
-  fs.mkdirSync(cacheDir, { recursive: true });
-} catch (e) {
-  cacheDir = path.join(os.tmpdir(), 'servicenow-cache');
-  try {
-    fs.mkdirSync(cacheDir, { recursive: true });
-  } catch (e2) {}
-}
+// Persist runtime state in ./data (automatically migrated from legacy node_modules/.cache/servicenow)
+const cacheDir = getDataDir();
 
-const snConfigPath = path.join(cacheDir, 'servicenow_config.json');
-const snGroupsCachePath = path.join(cacheDir, 'servicenow_groups_cache.json');
-const snAlertsConfigPath = path.join(cacheDir, 'alerts_config.json');
+const snConfigPath = getDataFilePath('servicenow_config.json');
+const snGroupsCachePath = getDataFilePath('servicenow_groups_cache.json');
+const snAlertsConfigPath = getDataFilePath('alerts_config.json');
 let cachedServiceNowGroups: string[] = [];
 
 function loadServiceNowGroupsCache() {
-  try {
-    if (fs.existsSync(snGroupsCachePath)) {
-      cachedServiceNowGroups = JSON.parse(fs.readFileSync(snGroupsCachePath, 'utf8'));
-      console.log(`[ServiceNow Server Setup] Loaded ${cachedServiceNowGroups.length} cached assignment groups.`);
-    }
-  } catch (e) {
-    console.warn('[ServiceNow Server Setup] Failed to load cached groups:', e);
+  cachedServiceNowGroups = loadJsonStore<string[]>('servicenow_groups_cache.json', []);
+  if (cachedServiceNowGroups.length > 0) {
+    console.log(`[ServiceNow Server Setup] Loaded ${cachedServiceNowGroups.length} cached assignment groups.`);
   }
 }
 
 function saveServiceNowGroupsCache() {
-  try {
-    fs.writeFileSync(snGroupsCachePath, JSON.stringify(cachedServiceNowGroups, null, 2), 'utf8');
-  } catch (e) {
-    console.warn('[ServiceNow Server Setup] Failed to save cached groups:', e);
-  }
+  saveJsonStore('servicenow_groups_cache.json', cachedServiceNowGroups);
 }
 
 // Persistent Store for Quality Audit Desk Activity Log Injections & Verdicts
-const snAuditorLogsPath = path.join(cacheDir, 'auditor_activity_logs.json');
+const snAuditorLogsPath = getDataFilePath('auditor_activity_logs.json');
 let injectedAuditorComments: Record<string, string[]> = {};
 
 function loadInjectedAuditorComments() {
   try {
-    if (fs.existsSync(snAuditorLogsPath)) {
-      const rawData = JSON.parse(fs.readFileSync(snAuditorLogsPath, 'utf8'));
+    const rawData = loadJsonStore<Record<string, string[]>>('auditor_activity_logs.json', {});
+    if (rawData && Object.keys(rawData).length > 0) {
       injectedAuditorComments = {};
       for (const [k, v] of Object.entries(rawData)) {
         if (Array.isArray(v) && v.length > 0) {
@@ -5016,11 +5005,7 @@ function loadInjectedAuditorComments() {
 }
 
 function saveInjectedAuditorComments() {
-  try {
-    fs.writeFileSync(snAuditorLogsPath, JSON.stringify(injectedAuditorComments, null, 2), 'utf8');
-  } catch (e) {
-    console.warn('[ServiceNow Audit Log Store] Failed to save injected activity logs:', e);
-  }
+  saveJsonStore('auditor_activity_logs.json', injectedAuditorComments);
 }
 
 loadInjectedAuditorComments();
@@ -5037,27 +5022,18 @@ interface AuditedTicketRecord {
   lastAuditedAt: string;
 }
 
-const snAuditedFingerprintsPath = path.join(cacheDir, 'audited_ticket_fingerprints.json');
+const snAuditedFingerprintsPath = getDataFilePath('audited_ticket_fingerprints.json');
 let auditedTicketFingerprints: Record<string, AuditedTicketRecord> = {};
 
 function loadAuditedTicketFingerprints() {
-  try {
-    if (fs.existsSync(snAuditedFingerprintsPath)) {
-      auditedTicketFingerprints = JSON.parse(fs.readFileSync(snAuditedFingerprintsPath, 'utf8'));
-      console.log(`[ServiceNow Audit Tracker] Loaded audit state records for ${Object.keys(auditedTicketFingerprints).length} tickets.`);
-    }
-  } catch (e) {
-    console.warn('[ServiceNow Audit Tracker] Failed to load audited fingerprints:', e);
-    auditedTicketFingerprints = {};
+  auditedTicketFingerprints = loadJsonStore<Record<string, AuditedTicketRecord>>('audited_ticket_fingerprints.json', {});
+  if (Object.keys(auditedTicketFingerprints).length > 0) {
+    console.log(`[ServiceNow Audit Tracker] Loaded audit state records for ${Object.keys(auditedTicketFingerprints).length} tickets.`);
   }
 }
 
 function saveAuditedTicketFingerprints() {
-  try {
-    fs.writeFileSync(snAuditedFingerprintsPath, JSON.stringify(auditedTicketFingerprints, null, 2), 'utf8');
-  } catch (e) {
-    console.warn('[ServiceNow Audit Tracker] Failed to save audited fingerprints:', e);
-  }
+  saveJsonStore('audited_ticket_fingerprints.json', auditedTicketFingerprints);
 }
 
 loadAuditedTicketFingerprints();
@@ -5285,13 +5261,13 @@ async function autoSyncAllReportsActivityLogs(reportsList: TicketAuditReport[]) 
 }
 
 // Persistent Store for Incident Empathy Desk Activity Log Injections & Directives
-const snEmpathyLogsPath = path.join(cacheDir, 'empathy_activity_logs.json');
+const snEmpathyLogsPath = getDataFilePath('empathy_activity_logs.json');
 let injectedEmpathyComments: Record<string, string[]> = {};
 
 function loadInjectedEmpathyComments() {
   try {
-    if (fs.existsSync(snEmpathyLogsPath)) {
-      const rawData = JSON.parse(fs.readFileSync(snEmpathyLogsPath, 'utf8'));
+    const rawData = loadJsonStore<Record<string, string[]>>('empathy_activity_logs.json', {});
+    if (rawData && Object.keys(rawData).length > 0) {
       injectedEmpathyComments = {};
       for (const [k, v] of Object.entries(rawData)) {
         if (Array.isArray(v) && v.length > 0) {
@@ -5308,11 +5284,7 @@ function loadInjectedEmpathyComments() {
 }
 
 function saveInjectedEmpathyComments() {
-  try {
-    fs.writeFileSync(snEmpathyLogsPath, JSON.stringify(injectedEmpathyComments, null, 2), 'utf8');
-  } catch (e) {
-    console.warn('[ServiceNow Empathy Log Store] Failed to save injected empathy logs:', e);
-  }
+  saveJsonStore('empathy_activity_logs.json', injectedEmpathyComments);
 }
 
 loadInjectedEmpathyComments();
@@ -5330,27 +5302,18 @@ interface AuditedEmpathyRecord {
   lastAuditedAt: string;
 }
 
-const snAuditedEmpathyFingerprintsPath = path.join(cacheDir, 'audited_empathy_fingerprints.json');
+const snAuditedEmpathyFingerprintsPath = getDataFilePath('audited_empathy_fingerprints.json');
 let auditedEmpathyFingerprints: Record<string, AuditedEmpathyRecord> = {};
 
 function loadAuditedEmpathyFingerprints() {
-  try {
-    if (fs.existsSync(snAuditedEmpathyFingerprintsPath)) {
-      auditedEmpathyFingerprints = JSON.parse(fs.readFileSync(snAuditedEmpathyFingerprintsPath, 'utf8'));
-      console.log(`[ServiceNow Empathy Tracker] Loaded empathy audit state records for ${Object.keys(auditedEmpathyFingerprints).length} open tickets.`);
-    }
-  } catch (e) {
-    console.warn('[ServiceNow Empathy Tracker] Failed to load audited empathy fingerprints:', e);
-    auditedEmpathyFingerprints = {};
+  auditedEmpathyFingerprints = loadJsonStore<Record<string, AuditedEmpathyRecord>>('audited_empathy_fingerprints.json', {});
+  if (Object.keys(auditedEmpathyFingerprints).length > 0) {
+    console.log(`[ServiceNow Empathy Tracker] Loaded empathy audit state records for ${Object.keys(auditedEmpathyFingerprints).length} open tickets.`);
   }
 }
 
 function saveAuditedEmpathyFingerprints() {
-  try {
-    fs.writeFileSync(snAuditedEmpathyFingerprintsPath, JSON.stringify(auditedEmpathyFingerprints, null, 2), 'utf8');
-  } catch (e) {
-    console.warn('[ServiceNow Empathy Tracker] Failed to save audited empathy fingerprints:', e);
-  }
+  saveJsonStore('audited_empathy_fingerprints.json', auditedEmpathyFingerprints);
 }
 
 loadAuditedEmpathyFingerprints();
@@ -5571,8 +5534,8 @@ async function autoSyncAllEmpathyActivityLogs(activityIncidentsList: ActivityInc
 }
 
 try {
-  if (fs.existsSync(snConfigPath)) {
-    const rawLoaded = JSON.parse(fs.readFileSync(snConfigPath, 'utf8'));
+  const rawLoaded = loadJsonStore<Record<string, any> | null>('servicenow_config.json', null);
+  if (rawLoaded && typeof rawLoaded === 'object') {
     const loadedLimit = isFetchLimitOff(rawLoaded.limit) ? 0 : (Number(rawLoaded.limit) || 10);
     const loadedPass = (rawLoaded.password && rawLoaded.password !== '********')
       ? rawLoaded.password
@@ -5582,22 +5545,20 @@ try {
       ...rawLoaded,
       password: loadedPass,
       limit: loadedLimit,
-      autoSyncEnabled: true,
-      autoFetchEnabled: true,
+      autoSyncEnabled: typeof rawLoaded.autoSyncEnabled === 'boolean' ? rawLoaded.autoSyncEnabled : storedServiceNowCredentials.autoSyncEnabled,
+      autoFetchEnabled: typeof rawLoaded.autoFetchEnabled === 'boolean' ? rawLoaded.autoFetchEnabled : storedServiceNowCredentials.autoFetchEnabled,
       autoFetchInterval: Math.max(1, Math.min(60, Number(rawLoaded.autoFetchInterval) || 1)),
-      useSimulator: false,
+      useSimulator: typeof rawLoaded.useSimulator === 'boolean' ? rawLoaded.useSimulator : storedServiceNowCredentials.useSimulator,
       permanentSavedAt: typeof rawLoaded.permanentSavedAt === 'string' ? rawLoaded.permanentSavedAt : ''
     };
     // Default enable assignment groups if not explicitly saved
     if ((!storedServiceNowCredentials.trackedGroups || storedServiceNowCredentials.trackedGroups.length === 0) && !storedServiceNowCredentials.permanentSavedAt && cachedServiceNowGroups.length > 0) {
       storedServiceNowCredentials.trackedGroups = [...cachedServiceNowGroups];
+      saveJsonStore('servicenow_config.json', storedServiceNowCredentials);
     }
-    try {
-      fs.writeFileSync(snConfigPath, JSON.stringify(storedServiceNowCredentials, null, 2), 'utf8');
-    } catch (e) { }
-    console.log('[ServiceNow Server Setup] Loaded saved credentials from servicenow_config.json successfully (forcing active automatic background fetching).');
+    console.log('[ServiceNow Server Setup] Loaded saved credentials from data/servicenow_config.json successfully.');
   } else {
-    fs.writeFileSync(snConfigPath, JSON.stringify(storedServiceNowCredentials, null, 2), 'utf8');
+    saveJsonStore('servicenow_config.json', storedServiceNowCredentials);
     console.log('[ServiceNow Server Setup] Initialized default credentials file.');
   }
 } catch (e) {
@@ -5639,18 +5600,19 @@ function applyServiceNowEnvCredentials() {
 applyServiceNowEnvCredentials();
 
 try {
-  if (fs.existsSync(snAlertsConfigPath)) {
-    storedAlertsConfig = JSON.parse(fs.readFileSync(snAlertsConfigPath, 'utf8'));
-    console.log('[ServiceNow Server Setup] Loaded saved alerts configuration from alerts_config.json successfully.');
+  const loadedAlerts = loadJsonStore<typeof storedAlertsConfig | null>('alerts_config.json', null);
+  if (loadedAlerts && typeof loadedAlerts === 'object') {
+    storedAlertsConfig = loadedAlerts;
+    console.log('[ServiceNow Server Setup] Loaded saved alerts configuration from data/alerts_config.json successfully.');
   } else {
-    fs.writeFileSync(snAlertsConfigPath, JSON.stringify(storedAlertsConfig, null, 2), 'utf8');
+    saveJsonStore('alerts_config.json', storedAlertsConfig);
     console.log('[ServiceNow Server Setup] Initialized default alerts configuration file.');
   }
 } catch (e) {
   console.warn('[ServiceNow Server Setup] Failed to load or initialize alerts_config.json. Using defaults.');
 }
 
-const userProfilePath = path.join(cacheDir, 'user_profile.json');
+const userProfilePath = getDataFilePath('user_profile.json');
 let storedUserProfile = {
   userId: 'default_user',
   name: 'Your Name',
@@ -5661,11 +5623,12 @@ let storedUserProfile = {
 };
 
 try {
-  if (fs.existsSync(userProfilePath)) {
-    storedUserProfile = { ...storedUserProfile, ...JSON.parse(fs.readFileSync(userProfilePath, 'utf8')) };
-    console.log('[Server Setup] Loaded saved user profile & theme preferences from user_profile.json successfully.');
+  const loadedProfile = loadJsonStore<Partial<typeof storedUserProfile> | null>('user_profile.json', null);
+  if (loadedProfile && typeof loadedProfile === 'object') {
+    storedUserProfile = { ...storedUserProfile, ...loadedProfile };
+    console.log('[Server Setup] Loaded saved user profile & theme preferences from data/user_profile.json successfully.');
   } else {
-    fs.writeFileSync(userProfilePath, JSON.stringify(storedUserProfile, null, 2), 'utf8');
+    saveJsonStore('user_profile.json', storedUserProfile);
     console.log('[Server Setup] Initialized default user_profile.json file.');
   }
 } catch (e) {
@@ -5673,9 +5636,9 @@ try {
 }
 
 // --- Management Automated Email Digest & SMTP Storage ---
-const snDigestConfigPath = path.join(cacheDir, 'digest_config.json');
-const snSmtpConfigPath = path.join(cacheDir, 'smtp_config.json');
-const snDigestHistoryPath = path.join(cacheDir, 'digest_history.json');
+const snDigestConfigPath = getDataFilePath('digest_config.json');
+const snSmtpConfigPath = getDataFilePath('smtp_config.json');
+const snDigestHistoryPath = getDataFilePath('digest_history.json');
 
 let storedSmtpSettings = {
   host: process.env.SMTP_HOST || 'smtp.office365.com',
@@ -5724,30 +5687,32 @@ let digestHistoryLogs: Array<{
 }> = [];
 
 try {
-  if (fs.existsSync(snSmtpConfigPath)) {
-    storedSmtpSettings = { ...storedSmtpSettings, ...JSON.parse(fs.readFileSync(snSmtpConfigPath, 'utf8')) };
+  const loadedSmtp = loadJsonStore<Partial<typeof storedSmtpSettings> | null>('smtp_config.json', null);
+  if (loadedSmtp && typeof loadedSmtp === 'object') {
+    storedSmtpSettings = { ...storedSmtpSettings, ...loadedSmtp };
     console.log('[Server Setup] Loaded saved SMTP configuration successfully.');
   } else {
-    fs.writeFileSync(snSmtpConfigPath, JSON.stringify(storedSmtpSettings, null, 2), 'utf8');
+    saveJsonStore('smtp_config.json', storedSmtpSettings);
   }
 } catch (e) {
   console.warn('[Server Setup] Failed to load/initialize smtp_config.json:', e);
 }
 
 try {
-  if (fs.existsSync(snDigestConfigPath)) {
-    storedDigestSettings = { ...storedDigestSettings, ...JSON.parse(fs.readFileSync(snDigestConfigPath, 'utf8')) };
+  const loadedDigest = loadJsonStore<Partial<typeof storedDigestSettings> | null>('digest_config.json', null);
+  if (loadedDigest && typeof loadedDigest === 'object') {
+    storedDigestSettings = { ...storedDigestSettings, ...loadedDigest };
     console.log('[Server Setup] Loaded saved Management Digest configuration successfully.');
   } else {
-    fs.writeFileSync(snDigestConfigPath, JSON.stringify(storedDigestSettings, null, 2), 'utf8');
+    saveJsonStore('digest_config.json', storedDigestSettings);
   }
 } catch (e) {
   console.warn('[Server Setup] Failed to load/initialize digest_config.json:', e);
 }
 
 try {
-  if (fs.existsSync(snDigestHistoryPath)) {
-    digestHistoryLogs = JSON.parse(fs.readFileSync(snDigestHistoryPath, 'utf8'));
+  digestHistoryLogs = loadJsonStore<typeof digestHistoryLogs>('digest_history.json', []);
+  if (digestHistoryLogs.length > 0) {
     console.log(`[Server Setup] Loaded ${digestHistoryLogs.length} historical digest dispatch logs.`);
   }
 } catch (e) {}
@@ -5764,7 +5729,7 @@ interface GroupCiDetail {
   supportGroup?: string;
 }
 
-const snGroupCisCachePath = path.join(cacheDir, 'servicenow_group_cis.json');
+const snGroupCisCachePath = getDataFilePath('servicenow_group_cis.json');
 
 const defaultGroupCis: Record<string, GroupCiDetail[]> = {
   "Database Support Services": [
@@ -5843,25 +5808,15 @@ const defaultGroupCis: Record<string, GroupCiDetail[]> = {
 let cachedGroupCis: Record<string, GroupCiDetail[]> = { ...defaultGroupCis };
 
 function loadGroupCisCache() {
-  try {
-    if (fs.existsSync(snGroupCisCachePath)) {
-      const parsed = JSON.parse(fs.readFileSync(snGroupCisCachePath, 'utf8'));
-      if (parsed && typeof parsed === 'object') {
-        cachedGroupCis = { ...defaultGroupCis, ...parsed };
-        console.log(`[ServiceNow Server Setup] Loaded cached group CIs for ${Object.keys(cachedGroupCis).length} assignment groups.`);
-      }
-    }
-  } catch (e) {
-    console.warn('[ServiceNow Server Setup] Failed to load cached group CIs:', e);
+  const parsed = loadJsonStore<Record<string, GroupCiDetail[]> | null>('servicenow_group_cis.json', null);
+  if (parsed && typeof parsed === 'object') {
+    cachedGroupCis = { ...defaultGroupCis, ...parsed };
+    console.log(`[ServiceNow Server Setup] Loaded cached group CIs for ${Object.keys(cachedGroupCis).length} assignment groups.`);
   }
 }
 
 function saveGroupCisCache() {
-  try {
-    fs.writeFileSync(snGroupCisCachePath, JSON.stringify(cachedGroupCis, null, 2), 'utf8');
-  } catch (e) {
-    console.warn('[ServiceNow Server Setup] Failed to save cached group CIs:', e);
-  }
+  saveJsonStore('servicenow_group_cis.json', cachedGroupCis);
 }
 
 loadGroupCisCache();
@@ -6136,17 +6091,10 @@ function getMergedAssignmentGroups(): string[] {
     });
   }
 
-  // 3. Add from mandatory metrics config file if present
-  try {
-    const mmPath = path.join(process.cwd(), 'mandatory_metrics_config.json');
-    if (fs.existsSync(mmPath)) {
-      const mmData = JSON.parse(fs.readFileSync(mmPath, 'utf8'));
-      const mmConfigs = mmData.config || mmData.configs || {};
-      Object.keys(mmConfigs).forEach(k => {
-        if (k && k !== 'DEFAULT') groupsSet.add(k.trim());
-      });
-    }
-  } catch (e) {}
+  // 3. Add from mandatory metrics config if present
+  Object.keys(mandatoryMetricsConfig || {}).forEach(k => {
+    if (k && k !== 'DEFAULT') groupsSet.add(k.trim());
+  });
 
   return Array.from(groupsSet).sort();
 }
@@ -6461,6 +6409,7 @@ app.post('/api/servicenow/assignment-groups/toggle-group', async (req, res) => {
     } else {
       processedReportsCache = filteredReports;
     }
+    saveJsonStore('processed_reports_cache.json', processedReportsCache);
 
     broadcastSSE('servicenow_realtime_sync', {
       assignmentGroupFetchEnabled: true,
@@ -6508,6 +6457,7 @@ app.post('/api/servicenow/assignment-groups/bulk-update', async (req, res) => {
     } else {
       processedReportsCache = filteredReports;
     }
+    saveJsonStore('processed_reports_cache.json', processedReportsCache);
 
     broadcastSSE('servicenow_realtime_sync', {
       assignmentGroupFetchEnabled: true,
@@ -6563,6 +6513,7 @@ app.post('/api/servicenow/assignment-groups/save-permanent', async (req, res) =>
     } else {
       processedReportsCache = filteredReports;
     }
+    saveJsonStore('processed_reports_cache.json', processedReportsCache);
 
     broadcastSSE('servicenow_realtime_sync', {
       assignmentGroupFetchEnabled: true,
@@ -7090,6 +7041,7 @@ async function ensureKnowledgeArticle(kbId: string): Promise<any> {
       };
 
       currentKnowledgeArticles.push(newKb);
+      saveJsonStore('knowledge_articles.json', currentKnowledgeArticles);
       
       const txt = `${newKb.title}\n${newKb.summary}\n${newKb.approvedSteps.join('\n')}`;
       await vectorDb.addRecord(newKb.id, txt, {
@@ -7132,6 +7084,7 @@ async function ensureKnowledgeArticle(kbId: string): Promise<any> {
           };
 
           currentKnowledgeArticles.push(newKb);
+          saveJsonStore('knowledge_articles.json', currentKnowledgeArticles);
 
           const txt = `${newKb.title}\n${newKb.summary}\n${newKb.approvedSteps.join('\n')}`;
           await vectorDb.addRecord(newKb.id, txt, {
@@ -7495,6 +7448,7 @@ app.post('/api/servicenow/sync', async (req, res) => {
 
             results.articles = parsedKbs;
             results.articlesSynced = parsedKbs.length;
+            saveJsonStore('knowledge_articles.json', currentKnowledgeArticles);
             addLog(`Indexed ${parsedKbs.length} live ServiceNow articles, fully populated on RAG embeddings.`);
           }
         }
@@ -7560,6 +7514,8 @@ app.post('/api/servicenow/sync', async (req, res) => {
         processedReportsCache = groupFilteredReports;
         addLog(`Workspace Checklist: Synced ${processedReportsCache.length} incident records for quality audit.`);
       }
+      saveJsonStore('master_reports_cache.json', masterReportsCache);
+      saveJsonStore('processed_reports_cache.json', processedReportsCache);
 
       // Ensure results.tickets and results.ticketsSynced accurately reflect what should be audited in Workspace Checklist
       results.tickets = auditTickets;
@@ -7647,6 +7603,7 @@ app.post('/api/servicenow/sync', async (req, res) => {
           currentActivityIncidents.push(activityInc);
         }
       }
+      saveJsonStore('activity_incidents.json', currentActivityIncidents);
       
       addLog(`Audited and merged ${syncedActivityIncidents.length} active tickets into Incident Empathy database.`);
     }
@@ -7706,6 +7663,7 @@ app.post('/api/rules/save', (req, res) => {
   const { rules } = req.body;
   if (Array.isArray(rules)) {
     currentRules = rules;
+    saveJsonStore('audit_rules.json', currentRules);
     res.json({ success: true, message: 'Custom rules configuration saved successfully.' });
   } else {
     res.status(400).json({ success: false, error: 'Invalid parameters format.' });
@@ -7721,6 +7679,7 @@ app.post('/api/ci-combinations/save', (req, res) => {
   const { combinations } = req.body;
   if (Array.isArray(combinations)) {
     currentCiCombinations = combinations;
+    saveJsonStore('ci_combinations.json', currentCiCombinations);
     res.json({ success: true, message: 'Custom CI combinations configuration saved successfully.' });
   } else {
     res.status(400).json({ success: false, error: 'Invalid parameters format.' });
@@ -7736,6 +7695,7 @@ app.post('/api/resolution-questions/save', (req, res) => {
   const { questions } = req.body;
   if (Array.isArray(questions)) {
     currentResolutionQuestions = questions;
+    saveJsonStore('resolution_questions.json', currentResolutionQuestions);
     res.json({ success: true, message: 'Resolution template questions saved successfully.' });
   } else {
     res.status(400).json({ success: false, error: 'Invalid parameters format.' });
@@ -7751,6 +7711,7 @@ app.post('/api/overall-rules/save', (req, res) => {
   const { rules } = req.body;
   if (Array.isArray(rules)) {
     currentOverallRules = rules;
+    saveJsonStore('overall_rules.json', currentOverallRules);
     res.json({ success: true, message: 'Overall Ticket compliance audit rules saved successfully.' });
   } else {
     res.status(400).json({ success: false, error: 'Invalid parameters format.' });
@@ -7912,6 +7873,8 @@ const handleToggleResolved = async (req: any, res: any) => {
         masterReportsCache = processedReportsCache;
       }
     }
+    saveJsonStore('master_reports_cache.json', masterReportsCache);
+    saveJsonStore('processed_reports_cache.json', processedReportsCache);
 
     broadcastSSE('servicenow_realtime_sync', {
       onlyResolved: nextVal,
@@ -7961,6 +7924,7 @@ const handleToggleAssignmentGroupFetch = async (req: any, res: any) => {
           : masterReportsCache;
       }
     }
+    saveJsonStore('processed_reports_cache.json', processedReportsCache);
 
     broadcastSSE('servicenow_realtime_sync', {
       assignmentGroupFetchEnabled: inputVal,
@@ -7997,6 +7961,9 @@ app.post('/api/audit', async (req, res) => {
     const enrichedTickets = tickets.map((t: any) => enrichTicketWithAuditorLogs({ ...t }));
     const reports = await executeAudit(enrichedTickets, rulesToUse, combosToUse, questionsToUse, overallToUse);
     processedReportsCache = reports;
+    masterReportsCache = reports;
+    saveJsonStore('master_reports_cache.json', masterReportsCache);
+    saveJsonStore('processed_reports_cache.json', processedReportsCache);
 
     // Dynamically synchronize the uploaded audit incidents into the Activity Log Compliance Audit suite
     const syncedActivityIncidents: ActivityIncident[] = [];
@@ -8114,6 +8081,7 @@ app.post('/api/audit', async (req, res) => {
         currentActivityIncidents.push(activityInc);
       }
     }
+    saveJsonStore('activity_incidents.json', currentActivityIncidents);
 
     res.json({ reports });
   } catch (error: any) {
@@ -8157,6 +8125,8 @@ app.post('/api/clear-cache', (req, res) => {
   processedReportsCache = [];
   masterReportsCache = [];
   lastRulesFingerprint = '';
+  saveJsonStore('master_reports_cache.json', masterReportsCache);
+  saveJsonStore('processed_reports_cache.json', processedReportsCache);
   res.json({ success: true, message: 'Auditor Cache database cleaned down to preserve high-performance pipeline.' });
 });
 
@@ -8177,6 +8147,8 @@ app.post('/api/audit/rerun', async (req, res) => {
         processedReportsCache = masterReportsCache;
       }
     }
+    saveJsonStore('master_reports_cache.json', masterReportsCache);
+    saveJsonStore('processed_reports_cache.json', processedReportsCache);
     res.json({ success: true, message: `Fresh AI audit completed for ${masterReportsCache.length} tickets.`, count: processedReportsCache.length });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || String(err) });
@@ -8756,13 +8728,14 @@ app.post('/api/activity-incidents', async (req, res) => {
       });
     }
 
-    // Upsert into memory array
+    // Upsert into memory array & persist
     const idx = currentActivityIncidents.findIndex(item => item.id === payload.id || item.incNumber === payload.incNumber);
     if (idx !== -1) {
       currentActivityIncidents[idx] = payload;
     } else {
       currentActivityIncidents.push(payload);
     }
+    saveJsonStore('activity_incidents.json', currentActivityIncidents);
 
     res.json({ success: true, incident: payload, total: currentActivityIncidents.length });
   } catch (err: any) {
@@ -8777,6 +8750,7 @@ app.post('/api/activity-incidents/delete', (req, res) => {
   
   currentActivityIncidents = currentActivityIncidents.filter(item => item.id !== id);
   vectorDb.records = vectorDb.records.filter(r => r.id !== id);
+  saveJsonStore('activity_incidents.json', currentActivityIncidents);
   res.json({ success: true, message: 'Incident pruned from registry and vector search index.' });
 });
 
@@ -8843,6 +8817,7 @@ app.post('/api/activity-incidents/audit-all', async (req, res) => {
     }
     currentActivityIncidents = updated;
     await autoSyncAllEmpathyActivityLogs(currentActivityIncidents);
+    saveJsonStore('activity_incidents.json', currentActivityIncidents);
     res.json({ success: true, incidents: currentActivityIncidents });
   } catch (err: any) {
     console.error('[Audit All Error]', err);
@@ -8888,6 +8863,7 @@ app.post('/api/activity-incidents/append-activity-log', async (req, res) => {
     saveAuditedEmpathyFingerprints();
 
     const snowSynced = await syncEmpathyCommentToServiceNow(cleanNum, commentToSync);
+    saveJsonStore('activity_incidents.json', currentActivityIncidents);
     res.json({ success: true, snowSynced, comment: logLineToPersist });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message || String(err) });
@@ -8909,13 +8885,14 @@ app.post('/api/activity-references', async (req, res) => {
       description: String(description || 'User added baseline reference pattern.').trim()
     };
 
-    // Upsert reference in local state array
+    // Upsert reference in local state array & persist
     const idx = currentActivityReferences.findIndex(ref => ref.id === payload.id);
     if (idx !== -1) {
       currentActivityReferences[idx] = payload;
     } else {
       currentActivityReferences.push(payload);
     }
+    saveJsonStore('activity_references.json', currentActivityReferences);
 
     // Add to vector DB
     await vectorDb.addRecord(payload.id, payload.text, {
@@ -8939,12 +8916,14 @@ app.post('/api/activity-references/delete', (req, res) => {
 
   currentActivityReferences = currentActivityReferences.filter(r => r.id !== id);
   vectorDb.records = vectorDb.records.filter(r => r.id !== id);
+  saveJsonStore('activity_references.json', currentActivityReferences);
   res.json({ success: true, message: 'Reference patterns pruned.' });
 });
 
 app.post('/api/activity-references/reset', async (req, res) => {
   try {
     currentActivityReferences = [...defaultActivityReferences];
+    saveJsonStore('activity_references.json', currentActivityReferences);
     // Re-index all
     for (const r of currentActivityReferences) {
       await vectorDb.addRecord(r.id, r.text, {
@@ -12621,6 +12600,7 @@ async function runBackgroundServiceNowSync(isAutoFetch: boolean = true) {
             });
             parsedKbs.push(kb);
           }
+          saveJsonStore('knowledge_articles.json', currentKnowledgeArticles);
           addBackgroundLog(`Successfully synchronized and indexed ${parsedKbs.length} live KB articles in background.`);
         } else {
           addBackgroundLog(`SLA warning: ServiceNow kb_knowledge REST lookup failing with status ${kbResponse.status}.`);
@@ -12678,6 +12658,8 @@ async function runBackgroundServiceNowSync(isAutoFetch: boolean = true) {
       processedReportsCache = groupFilteredReports;
       addBackgroundLog(`Workspace Checklist: Auditing ${processedReportsCache.length} records under workspace.`);
     }
+    saveJsonStore('master_reports_cache.json', masterReportsCache);
+    saveJsonStore('processed_reports_cache.json', processedReportsCache);
 
     if (processedReportsCache.length > 0) {
       // Dispatch automatic alerts in the background if configured
@@ -12770,6 +12752,7 @@ async function runBackgroundServiceNowSync(isAutoFetch: boolean = true) {
           currentActivityIncidents.push(activityInc);
         }
       }
+      saveJsonStore('activity_incidents.json', currentActivityIncidents);
       
       addBackgroundLog(`Auto background sync complete. Synced and updated ${syncedActivityIncidents.length} active incidents in Incident Empathy dashboard.`);
       console.log(`[Background Status] Checked & Cached ${ticketsToUse.length} tickets successfully inside background sweeps.`);
