@@ -4,20 +4,19 @@
  */
 
 export const AI_CONFIG = {
-  // Primary generative model: high-speed, high-reasoning Gemini 2.5 Flash
-  PRIMARY_MODEL: 'gemini-2.5-flash',
+  // Primary generative model: high-speed, high-reasoning Gemini 4 Hydrogen
+  PRIMARY_MODEL: 'gemini-4-hydrogen',
 
   // Fallback generative models with graceful degradation
   FALLBACK_MODELS: [
-    'gemini-2.5-flash-lite',
-    'gemini-3.5-flash-lite',
-    'gemini-3.8-flash'
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite'
   ],
 
-  // Primary text embedding model (active on Gemini API v1beta)
-  EMBEDDING_MODEL: 'gemini-embedding-001',
+  // Primary text & multimodal embedding model (Gemini Embedding 2)
+  EMBEDDING_MODEL: 'gemini-embedding-2',
 
-  // Fallback text embedding models
+  // Keep fallback empty by default to avoid mixing incompatible embedding spaces
   FALLBACK_EMBEDDING_MODELS: [] as const,
 
   // Inference Hyperparameters
