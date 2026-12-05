@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { TicketAuditReport } from '../types';
+import { TicketAuditReport, hasBypassedResolvedBuffer } from '../types';
 import { ShieldCheck, AlertTriangle, XCircle, Users, Activity, CheckCircle, TrendingUp, BarChart3, BookOpen, ArrowRight, Cpu, Sparkles } from 'lucide-react';
 import { AI_CONFIG } from '../aiConfig';
 
@@ -48,16 +48,7 @@ export default function MetricCards({ reports, llmModel, embeddingModel, onSelec
   }, [reports]);
 
   // Alerts on bypassed step "Resolved"
-  const falseAudits = reports.filter(r => {
-    const logs = r.ticket.activityLogs ? r.ticket.activityLogs.toLowerCase() : '';
-    const stateVal = r.ticket.incidentState ? r.ticket.incidentState.toLowerCase() : '';
-    const prevState = r.ticket.previousState ? r.ticket.previousState.toLowerCase() : '';
-    const hasProgress = logs.includes('progress') || stateVal.includes('progress') || prevState.includes('progress');
-    const hasClosed = logs.includes('close') || logs.includes('confirm') || stateVal.includes('close') || stateVal.includes('confirm');
-    const hasResolved = logs.includes('resolve') || stateVal.includes('resolve') || prevState.includes('resolve') || logs.includes('propose') || stateVal.includes('propose');
-    const isExplicitFail = r.scores.activityLogs?.comment?.includes('FALSE AUDIT');
-    return isExplicitFail || (hasProgress && hasClosed && !hasResolved);
-  });
+  const falseAudits = reports.filter(r => hasBypassedResolvedBuffer(r.ticket));
 
   // Dynamic executive recommendations builder
   const managementRecommendations = useMemo(() => {

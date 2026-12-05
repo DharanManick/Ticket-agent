@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { TicketAuditReport, isSolveProposeTicket, isResolvedTicket } from '../types';
+import { TicketAuditReport, isSolveProposeTicket, isResolvedTicket, hasBypassedResolvedBuffer, normalizeIncidentState, stripAuditBotNotes } from '../types';
 import { 
   User, 
   Search, 
@@ -826,8 +826,7 @@ export function extractTicketMistakes(report: TicketAuditReport): FormattedMista
   
   const ticket = report.ticket;
   const scores = report.scores || {} as any;
-  const logs = (ticket.activityLogs || '').toLowerCase();
-  const isBypassed = logs.includes('progress') && (logs.includes('confirm') || logs.includes('close')) && !logs.includes('resolve') && !logs.includes('propose');
+  const isBypassed = hasBypassedResolvedBuffer(ticket);
 
   // Helper: check if a metric is configured as optional (exempt) for this ticket's assignment group
   const isExempt = (key: string): boolean => {
@@ -1073,8 +1072,7 @@ export function AuditorGeneralCommentsAndMistakesCard({
   const allMetricsData = useMemo(() => {
     const ticket = report.ticket;
     const scores = report.scores || ({} as any);
-    const logs = (ticket.activityLogs || '').toLowerCase();
-    const isBypassed = logs.includes('progress') && logs.includes('confirm') && !logs.includes('propose');
+    const isBypassed = hasBypassedResolvedBuffer(ticket);
     const mistakesMap = new Map<string, FormattedMistake>(mistakes.map(m => [m.key, m]));
 
     const metricsConfig = [
@@ -2627,8 +2625,8 @@ export default function AuditDetails({
           valB = String(b.ticket.activityLogs || '').toLowerCase().includes('confirm') ? 'CLOSED' : 'RESOLVED';
           break;
         case 'state':
-          valA = String(a.ticket.incidentState || (String(a.ticket.activityLogs || '').toLowerCase().includes('confirm') ? 'Closed' : 'Resolved')).toLowerCase();
-          valB = String(b.ticket.incidentState || (String(b.ticket.activityLogs || '').toLowerCase().includes('confirm') ? 'Closed' : 'Resolved')).toLowerCase();
+          valA = normalizeIncidentState(a.ticket.incidentState, stripAuditBotNotes(a.ticket.activityLogs)).toLowerCase();
+          valB = normalizeIncidentState(b.ticket.incidentState, stripAuditBotNotes(b.ticket.activityLogs)).toLowerCase();
           break;
         case 'assignee':
           valA = String(a.ticket.assignee || '').toLowerCase();
@@ -2988,8 +2986,7 @@ export default function AuditDetails({
           
           {/* Critical Bypass Alert Callout */}
           {(() => {
-            const logs = activeReport.ticket.activityLogs ? activeReport.ticket.activityLogs.toLowerCase() : '';
-            const activeIsBypassed = logs.includes('progress') && (logs.includes('confirm') || logs.includes('close')) && !logs.includes('resolve') && !logs.includes('propose');
+            const activeIsBypassed = hasBypassedResolvedBuffer(activeReport.ticket);
             if (!activeIsBypassed) return null;
             return (
               <div className="bg-rose-950/25 border border-rose-500/30 p-4 rounded-xl flex items-start gap-4 shadow-xl animate-scaleUp">
@@ -3451,9 +3448,8 @@ export default function AuditDetails({
                     </tr>
                   ) : (
                     sortedReports.map((report, idx) => {
-                      const incidentState = report.ticket.incidentState || (report.ticket.activityLogs?.toLowerCase().includes('confirm') ? 'Closed' : 'Resolved');
-                      const logs = report.ticket.activityLogs ? report.ticket.activityLogs.toLowerCase() : '';
-                      const isBypassed = logs.includes('progress') && (logs.includes('confirm') || logs.includes('close')) && !logs.includes('resolve') && !logs.includes('propose');
+                      const incidentState = report.ticket.incidentState || normalizeIncidentState(undefined, stripAuditBotNotes(report.ticket.activityLogs));
+                      const isBypassed = hasBypassedResolvedBuffer(report.ticket);
                       const isSelected = selectedIncNumbers.includes(report.ticket.incNumber);
                       
                       return (

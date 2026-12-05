@@ -118,7 +118,7 @@ import { defaultKnowledgeArticles, approvedClosureConfirmations, defaultActivity
 import { ActivityIncident } from './src/types';
 import { sendTeamsMessage, sendOutlookEmail, isIndividualUpn, normalizeTicket, buildIndividualEmailBody, buildManagerEmailBody } from './lib/notify';
 import { isBlockedSsrfUrl, maskServiceNowCredentials, maskSmtpSettings, validateEmailPayload } from './lib/security';
-import { isResolvedTicket, isSolveProposeTicket, isEmpathyEligibleTicket } from './lib/classification';
+import { isResolvedTicket, isSolveProposeTicket, isEmpathyEligibleTicket, hasBypassedResolvedBuffer } from './lib/classification';
 import {
   computeTicketAuditFingerprint,
   cleanLogsForFingerprint,
@@ -395,7 +395,10 @@ async function callGeminiGenerateWithFallback(
 
   const { fastThinking, ...genParams } = params;
   const requestedModel = genParams.model || GEMINI_PRIMARY_MODEL;
-  const modelCandidates = [requestedModel, GEMINI_PRIMARY_MODEL, ...AI_CONFIG.FALLBACK_MODELS];
+  const fallbackPool = fastThinking
+    ? [...AI_CONFIG.FALLBACK_MODELS].sort((a, b) => (a.includes('flash-lite') ? -1 : b.includes('flash-lite') ? 1 : 0))
+    : AI_CONFIG.FALLBACK_MODELS;
+  const modelCandidates = [requestedModel, GEMINI_PRIMARY_MODEL, ...fallbackPool];
   const now = Date.now();
   // Filter out any models currently under cooldown, but preserve full pool if all are in cooldown
   let uniqueModels = Array.from(new Set(modelCandidates)).filter(m => (perModelCooldowns.get(m) || 0) <= now);
@@ -1262,7 +1265,7 @@ function generateEnhancedAuditComments(
     `Business Risk: Articulate operational or financial downtime exposure in the Business Impact field.`
   );
 
-  const isBypassed = logs.includes('progress') && (logs.includes('confirm') || logs.includes('close')) && !logs.includes('resolve') && !logs.includes('propose');
+  const isBypassed = hasBypassedResolvedBuffer(ticket);
   const actAction = isBypassed
     ? `Governance Flow: Critical bypass detected — transition through 'Resolved' review status in work notes before final closure.`
     : `Audit Trail: Ensure activity log notes capture sequential customer updates and engineer troubleshooting milestones.`;
@@ -2180,28 +2183,7 @@ AUDIT REQUIREMENTS:
     // Check 8: Activity logs transition check
     // Updates need to move: In-Progress -> Resolved -> Closed. If InProgress -> Closed instantly without Resolved, it's a False Audit!
     let activityScore: AuditResultDetail;
-    const logs = ticket.activityLogs ? ticket.activityLogs.toLowerCase() : '';
-    const stateVal = ticket.incidentState ? ticket.incidentState.toLowerCase() : '';
-    const prevStateVal = ticket.previousState ? ticket.previousState.toLowerCase() : '';
-    
-    const statesList = (rActivityLog?.activityRequiredStates ?? 'progress, resolved, closed')
-      .split(',')
-      .map(s => s.trim().toLowerCase())
-      .filter(Boolean);
-    const progressKeyword = statesList[0] || 'progress';
-    const resolvedKeyword = statesList[1] || 'resolve';
-    const closedKeyword = statesList[2] || 'close';
-
-    const hasProgress = logs.includes(progressKeyword) || stateVal.includes(progressKeyword) || prevStateVal.includes(progressKeyword) || logs.includes('open') || logs.includes('active') || stateVal.includes('open') || stateVal.includes('active') || prevStateVal.includes('open') || prevStateVal.includes('active') || stateVal === '2' || prevStateVal === '2';
-    const hasResolved = logs.includes(resolvedKeyword) || stateVal.includes(resolvedKeyword) || prevStateVal.includes(resolvedKeyword) || logs.includes('resolve') || logs.includes('propose') || logs.includes('review') || logs.includes('draft') || stateVal.includes('propose') || prevStateVal.includes('propose') || stateVal === '6' || prevStateVal === '6';
-    const hasClosed = logs.includes(closedKeyword) || stateVal.includes(closedKeyword) || prevStateVal.includes(closedKeyword) || logs.includes('close') || logs.includes('confirm') || logs.includes('solve') || stateVal.includes('closed') || stateVal === '7' || prevStateVal === '7';
-
-    // Refer to Previous State column in excel to identify exact bypasses
-    const prevIsProgress = prevStateVal.includes('progress') || prevStateVal.includes('active') || prevStateVal.includes('work') || prevStateVal.includes('open') || prevStateVal === '2';
-    const currIsClosed = stateVal.includes('closed') || stateVal === '7' || stateVal.includes('confirm');
-    
-    const isDirectBypass = prevIsProgress && currIsClosed && !hasResolved;
-    const jumpsToConfirm = isDirectBypass || (hasProgress && hasClosed && !hasResolved);
+    const jumpsToConfirm = hasBypassedResolvedBuffer(ticket, rActivityLog?.activityRequiredStates);
 
     // Calculate open duration
     let dayDifference = 0;
@@ -3340,7 +3322,7 @@ AUDIT REQUIREMENTS:
       mistakes.push(`• [Business Impact] Mistake: Mismatched or absent business impact explanation. Operational fallout details must be documented for management audit trails.`);
     }
     if (activityScore.score === 0) {
-      if ((logs.includes('confirm') || logs.includes('close')) && !logs.includes('resolve') && !logs.includes('propose')) {
+      if (activityScore.comment?.includes('FALSE AUDIT') || hasBypassedResolvedBuffer(ticket)) {
         mistakes.push(`• [Activity Logs - CRITICAL BYPASS] Major Mistake: Instant closure bypass! Incident jumped from In-Progress straight to Closed without the mandatory 'Resolved' review buffer.`);
       } else {
         mistakes.push(`• [Activity Logs] Mistake: Empty work log trail. State transition validation could not be fulfilled.`);
@@ -7359,9 +7341,9 @@ app.post('/api/servicenow/sync', async (req, res) => {
               assignmentGroup: getSnowValue(inc, ['assignment_group', 'u_assignment_group', 'support_group']) || "Unassigned Group",
               assigneeManager: getSnowValue(inc, ['resolved_by', 'u_assignee_manager', 'manager', 'u_manager']) || "Live Manager",
               createdDate: getSnowValue(inc, ['sys_created_on', 'sys_created_on_value', 'u_created_date', 'opened_at']) || new Date().toISOString(),
-              closedDate: getSnowValue(inc, ['closed_at', 'sys_updated_on', 'u_closed_date']) || new Date().toISOString(),
+              closedDate: getSnowValue(inc, ['closed_at', 'u_closed_date']) || "",
               incidentState: getSnowValue(inc, ['incident_state', 'state', 'status', 'stage', 'phase', 'install_status']) || "Active",
-              previousState: getSnowValue(inc, ['u_previous_state', 'u_prev_state']) || "In Progress",
+              previousState: getSnowValue(inc, ['u_previous_state', 'u_prev_state']) || "",
               activityLogs: getSnowValue(inc, ['comments_and_work_notes', 'work_notes', 'comments', 'u_activity_log']) || "",
               shortDescription: shortDesc,
               technicalDescription: getSnowValue(inc, ['description', 'u_technical_description', 'work_notes', 'details']) || shortDesc,
@@ -8974,7 +8956,7 @@ function buildComprehensiveAgentContext(): string {
   const rules = currentOverallRules || [];
   const kbs = currentKnowledgeArticles || [];
 
-  // Workspace Checklist stats (Resolved tickets)
+  // Workspace Checklist stats (Resolved / audited tickets)
   const totalChecklist = reports.length;
   const avgChecklistScore = totalChecklist > 0
     ? Math.round(reports.reduce((acc, r) => acc + (r.percentage || 0), 0) / totalChecklist)
@@ -8992,7 +8974,7 @@ function buildComprehensiveAgentContext(): string {
     if (r.statusColor === 'Green') checklistGroups[g].green += 1;
     else if (r.statusColor === 'Amber') checklistGroups[g].amber += 1;
     else checklistGroups[g].red += 1;
-    if (r.ticket?.incNumber) checklistGroups[g].tickets.push(r.ticket.incNumber);
+    if (r.ticket?.incNumber && checklistGroups[g].tickets.length < 8) checklistGroups[g].tickets.push(r.ticket.incNumber);
   });
 
   // Empathy Dashboard stats (Open tickets)
@@ -9008,12 +8990,6 @@ function buildComprehensiveAgentContext(): string {
     breached: empathyIncidents.filter(i => i.notificationStatus?.includes('BREACHED')).length,
   };
 
-  const empathyQuality = {
-    well: empathyIncidents.filter(i => (i.qualityCheck as any) === 'Well' || i.qualityCheck === 'Excellent').length,
-    partially: empathyIncidents.filter(i => (i.qualityCheck as any) === 'Partially' || i.qualityCheck === 'Average').length,
-    poorly: empathyIncidents.filter(i => i.qualityCheck === 'Poorly').length,
-  };
-
   const empathyGroups: Record<string, { count: number; compliant: number; nonCompliant: number; breached: number; warnings: number; tickets: string[] }> = {};
   empathyIncidents.forEach(i => {
     const g = i.assignmentGroup || 'Unassigned Group';
@@ -9023,57 +8999,176 @@ function buildComprehensiveAgentContext(): string {
     else empathyGroups[g].nonCompliant += 1;
     if (i.notificationStatus?.includes('BREACHED')) empathyGroups[g].breached += 1;
     if (i.notificationStatus?.includes('WARNING')) empathyGroups[g].warnings += 1;
-    if (i.incNumber) empathyGroups[g].tickets.push(i.incNumber);
+    if (i.incNumber && empathyGroups[g].tickets.length < 8) empathyGroups[g].tickets.push(i.incNumber);
   });
 
-  let ctx = `### LIVE SERVICENOW AUDIT & EMPATHY TELEMETRY\n\n`;
+  let ctx = `### LIVE SERVICENOW TELEMETRY SUMMARY\n`;
+  ctx += `#### 1. WORKSPACE CHECKLIST (${totalChecklist} Audited Tickets | Avg Score: ${avgChecklistScore}% | ${checklistGreen} Green, ${checklistAmber} Amber, ${checklistRed} Red)\n`;
+  if (Object.keys(checklistGroups).length > 0) {
+    ctx += `| Assignment Group | Count | Avg | Green/Amber/Red | Sample Tickets |\n|---|---:|---:|---|---|\n`;
+    Object.entries(checklistGroups).slice(0, 15).forEach(([g, d]) => {
+      const avg = d.count > 0 ? Math.round(d.sum / d.count) : 0;
+      ctx += `| ${g} | ${d.count} | ${avg}% | ${d.green}/${d.amber}/${d.red} | ${d.tickets.join(', ')} |\n`;
+    });
+  }
 
-  ctx += `#### 1. WORKSPACE CHECKLIST (Resolved Incident Quality Audits)\n`;
-  ctx += `- Total Resolved Tickets Audited: ${totalChecklist}\n`;
-  ctx += `- Average Quality Compliance Score: ${avgChecklistScore}%\n`;
-  ctx += `- Overall Rating Distribution: ${checklistGreen} Green (>=80%), ${checklistAmber} Amber (50-79%), ${checklistRed} Red (<50%)\n`;
-  ctx += `- Breakdown by Assignment Group:\n`;
-  ctx += `| Assignment Group | Audited Tickets | Avg Score | Green | Amber | Red | Tickets |\n`;
-  ctx += `|---|---|---|---|---|---|---|\n`;
-  Object.entries(checklistGroups).forEach(([g, d]) => {
-    const avg = d.count > 0 ? Math.round(d.sum / d.count) : 0;
-    ctx += `| ${g} | ${d.count} | ${avg}% | ${d.green} | ${d.amber} | ${d.red} | ${d.tickets.join(', ')} |\n`;
-  });
+  const lowestReports = [...reports].sort((a, b) => (a.percentage ?? 0) - (b.percentage ?? 0)).slice(0, 8);
+  if (lowestReports.length > 0) {
+    ctx += `\nLowest-Scoring Audited Tickets:\n`;
+    lowestReports.forEach(r => {
+      ctx += `- ${r.ticket?.incNumber}: ${r.percentage}% (${r.statusColor}) | Group: ${r.ticket?.assignmentGroup || 'Unassigned'} | State: ${r.ticket?.incidentState} | "${String(r.ticket?.shortDescription || '').slice(0, 80)}"\n`;
+    });
+  }
 
-  ctx += `\nChecklist Incident Sample Details:\n`;
-  reports.slice(0, 15).forEach(r => {
-    ctx += `- ${r.ticket?.incNumber}: "${r.ticket?.shortDescription}" | Group: ${r.ticket?.assignmentGroup} | Assignee: ${r.ticket?.assignee} | State: ${r.ticket?.incidentState} | Score: ${r.percentage}% (${r.statusColor})\n`;
-  });
+  ctx += `\n#### 2. INCIDENT EMPATHY DASHBOARD (${totalEmpathy} Open Tickets | ${compliantEmpathy} Compliant, ${nonCompliantEmpathy} Non-Compliant | ${empathyWarnings.breached} Breached >24h)\n`;
+  if (Object.keys(empathyGroups).length > 0) {
+    ctx += `| Assignment Group | Open | Compliant/Non | Breached | Warnings | Sample Tickets |\n|---|---:|---|---:|---:|---|\n`;
+    Object.entries(empathyGroups).slice(0, 15).forEach(([g, d]) => {
+      ctx += `| ${g} | ${d.count} | ${d.compliant}/${d.nonCompliant} | ${d.breached} | ${d.warnings} | ${d.tickets.join(', ')} |\n`;
+    });
+  }
 
-  ctx += `\n#### 2. INCIDENT EMPATHY DASHBOARD (Active Ongoing Open Tickets)\n`;
-  ctx += `- Total Open Tickets Monitored: ${totalEmpathy} (Excludes resolved and closed records)\n`;
-  ctx += `- Compliance Status: ${compliantEmpathy} Compliant, ${nonCompliantEmpathy} Non-Compliant\n`;
-  ctx += `- Idle Warning Distribution: ${empathyWarnings.noWarning} No Warning, ${empathyWarnings.warning1} Warning-1 (16h), ${empathyWarnings.warning2} Warning-2 (20h), ${empathyWarnings.warning3} Warning-3, ${empathyWarnings.breached} Breached (>24h)\n`;
-  ctx += `- Work Note Quality Ratings: ${empathyQuality.well} Well Documented, ${empathyQuality.partially} Partially Documented, ${empathyQuality.poorly} Poorly Documented\n`;
-  ctx += `- Breakdown by Assignment Group:\n`;
-  ctx += `| Assignment Group | Open Tickets | Compliant | Non-Compliant | Breached (>24h) | Active Warnings | Tickets |\n`;
-  ctx += `|---|---|---|---|---|---|---|\n`;
-  Object.entries(empathyGroups).forEach(([g, d]) => {
-    ctx += `| ${g} | ${d.count} | ${d.compliant} | ${d.nonCompliant} | ${d.breached} | ${d.warnings} | ${d.tickets.join(', ')} |\n`;
-  });
+  const urgentOpen = [...empathyIncidents].sort((a, b) => (b.hoursIdle || 0) - (a.hoursIdle || 0)).slice(0, 8);
+  if (urgentOpen.length > 0) {
+    ctx += `\nHighest-Idle Open Tickets:\n`;
+    urgentOpen.forEach(i => {
+      ctx += `- ${i.incNumber}: ${i.hoursIdle}h idle | ${i.notificationStatus} | ${i.complianceStatus} | Group: ${i.assignmentGroup || 'Unassigned'}\n`;
+    });
+  }
 
-  ctx += `\nEmpathy Open Incident Inventory:\n`;
-  empathyIncidents.forEach(i => {
-    const noteSummary = (i.latestActivityEntry || '').replace(/\s+/g, ' ').slice(0, 100);
-    ctx += `- ${i.incNumber}: Group: ${i.assignmentGroup} | Assignee: ${i.assignee} | Idle: ${i.hoursIdle}h | Status: ${i.notificationStatus} | Compliance: ${i.complianceStatus} | Quality: ${i.qualityCheck} | Note: "${noteSummary}"\n`;
-  });
-
-  ctx += `\n#### 3. ACTIVE ITIL COMPLIANCE CHECKPOINTS\n`;
+  ctx += `\n#### 3. ACTIVE ITIL CHECKPOINTS (${rules.filter(r => r.isEnabled).length} Enabled)\n`;
   rules.filter(r => r.isEnabled).forEach(r => {
-    ctx += `- ${r.name} (${r.ruleCode}): Weight ${r.weight} pts | Category: ${r.category} | ${r.description}\n`;
+    ctx += `- ${r.ruleCode} (${r.weight} pts): ${r.name}\n`;
   });
 
-  ctx += `\n#### 4. KNOWLEDGE BASE RUNBOOKS\n`;
-  kbs.forEach(k => {
-    ctx += `- ${k.id}: ${k.title} (${k.category}) - ${k.summary}\n`;
+  ctx += `\n#### 4. KNOWLEDGE BASE INDEX (${kbs.length} Articles - call confluence_search for full runbook steps)\n`;
+  kbs.slice(0, 20).forEach(k => {
+    ctx += `- ${k.id}: ${k.title} (${k.category || 'General'})\n`;
   });
 
   return ctx;
+}
+
+/**
+ * Look up a ticket across local caches first, then fall back to live ServiceNow Table API if configured.
+ */
+async function resolveIncidentForChat(cleanIncNumber: string, reportsOverride?: any[]): Promise<{
+  ticket: any | null;
+  report: any | null;
+  empathy: any | null;
+  source: 'local_cache' | 'servicenow_live' | 'not_found';
+}> {
+  const target = String(cleanIncNumber || '').trim().toUpperCase();
+  if (!target) return { ticket: null, report: null, empathy: null, source: 'not_found' };
+
+  const reports = (reportsOverride && reportsOverride.length > 0) ? reportsOverride : (processedReportsCache || []);
+  const report = reports.find((r: any) => String(r.ticket?.incNumber || '').toUpperCase() === target)
+    || masterReportsCache.find((r: any) => String(r.ticket?.incNumber || '').toUpperCase() === target)
+    || null;
+  const empathy = currentActivityIncidents.find(i => String(i.incNumber || '').toUpperCase() === target) || null;
+  const liveCached = masterLiveTickets.find(t =>
+    String(t.incNumber || '').toUpperCase() === target || String(t.id || '').toLowerCase() === target.toLowerCase()
+  ) || null;
+
+  const ticket = liveCached || report?.ticket || empathy || null;
+  if (ticket || report || empathy) {
+    return { ticket, report, empathy, source: 'local_cache' };
+  }
+
+  // Live ServiceNow fallback if configured
+  const creds = storedServiceNowCredentials;
+  const isDefaultPlaceholder = (!creds.instanceName || creds.instanceName === 'dev12000') && (!creds.username || creds.username === 'admin');
+  if (!creds.useSimulator && !isDefaultPlaceholder && creds.instanceName && creds.username && creds.password) {
+    try {
+      const cleanUrl = creds.instanceName.replace(/\/+$/, '');
+      const instanceHost = cleanUrl.startsWith('http') ? cleanUrl : `https://${cleanUrl}.service-now.com`;
+      const authHeader = 'Basic ' + Buffer.from(`${creds.username}:${creds.password}`).toString('base64');
+      const queryParam = /^INC\d+$/i.test(target) ? `number=${encodeURIComponent(target)}` : `sys_id=${encodeURIComponent(target)}`;
+      const res = await fetch(`${instanceHost}/api/now/table/incident?sysparm_query=${queryParam}&sysparm_limit=1&sysparm_display_value=all`, {
+        headers: {
+          'Authorization': authHeader,
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'aistudio-build'
+        },
+        signal: AbortSignal.timeout(4500)
+      });
+      if (res.ok) {
+        const raw = await res.json();
+        const rows = Array.isArray(raw?.result) ? raw.result : [];
+        if (rows.length > 0) {
+          const inc = rows[0];
+          const numVal = getSnowValue(inc, ['number', 'inc_number', 'ticket_id', 'id']) || target;
+          const shortDesc = getSnowValue(inc, ['short_description', 'title', 'summary']) || '';
+          const affectedCiVal = getSnowValue(inc, ['cmdb_ci', 'affected_ci', 'u_affected_ci', 'business_service']) || '';
+          const parsed = enrichTicketWithAuditorLogs({
+            id: getSnowValue(inc, ['sys_id']) || numVal,
+            incNumber: numVal,
+            assignee: getSnowValue(inc, ['assigned_to', 'u_assigned_to', 'opened_by', 'sys_created_by']) || 'Unassigned',
+            assignmentGroup: getSnowValue(inc, ['assignment_group', 'u_assignment_group', 'support_group']) || 'Unassigned Group',
+            assigneeManager: getSnowValue(inc, ['resolved_by', 'u_assignee_manager', 'manager', 'u_manager']) || 'Unassigned',
+            createdDate: getSnowValue(inc, ['sys_created_on', 'opened_at']) || '',
+            closedDate: getSnowValue(inc, ['closed_at', 'u_closed_date']) || '',
+            incidentState: getSnowValue(inc, ['incident_state', 'state', 'status']) || 'Unknown',
+            previousState: getSnowValue(inc, ['u_previous_state', 'u_prev_state']) || '',
+            activityLogs: getSnowValue(inc, ['comments_and_work_notes', 'work_notes', 'comments', 'u_activity_log']) || '',
+            shortDescription: shortDesc,
+            technicalDescription: getSnowValue(inc, ['description', 'u_technical_description', 'work_notes', 'details']) || shortDesc,
+            affectedCi: affectedCiVal,
+            suspectedCi: getSnowValue(inc, ['u_suspected_ci', 'cmdb_ci', 'u_root_cause_ci']) || affectedCiVal,
+            closureCode1: getSnowValue(inc, ['close_code', 'u_close_code', 'u_closure_code']) || '',
+            closureCode2: getSnowValue(inc, ['u_closure_sub_code', 'close_sub_code', 'u_resolution_code']) || '',
+            solutionCode: getSnowValue(inc, ['u_solution_code', 'solution_code', 'u_solution']) || '',
+            knowledgeArticle: getSnowValue(inc, ['u_kb_article', 'u_knowledge_article', 'kb_article', 'u_kb']) || '',
+            resolutionDescription: getSnowValue(inc, ['close_notes', 'u_close_notes', 'u_resolution_description']) || ''
+          });
+          return { ticket: parsed, report: null, empathy: null, source: 'servicenow_live' };
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[ChatBot ServiceNow Lookup] Live query for ${target} failed:`, err?.message || err);
+    }
+  }
+
+  return { ticket: null, report: null, empathy: null, source: 'not_found' };
+}
+
+async function searchKnowledgeArticlesForChat(query: string, limit: number = 3) {
+  const q = String(query || '').trim();
+  if (!q) return [];
+  const resultsMap = new Map<string, any>();
+
+  try {
+    const vecHits = await vectorDb.search(q, limit, 'knowledge-article', 0.22);
+    for (const hit of vecHits) {
+      const id = String(hit.record.id).replace(/-chunk-\d+$/i, '');
+      const fullKb = currentKnowledgeArticles.find(a => a.id.toUpperCase() === id.toUpperCase());
+      if (fullKb && !resultsMap.has(fullKb.id)) {
+        resultsMap.set(fullKb.id, { ...fullKb, similarity: Number(hit.similarity.toFixed(3)) });
+      }
+    }
+  } catch {}
+
+  const tokens = q.toLowerCase().split(/\W+/).filter(w => w.length >= 3);
+  if (resultsMap.size < limit) {
+    const scored = currentKnowledgeArticles
+      .filter(kb => !resultsMap.has(kb.id))
+      .map(kb => {
+        const hay = `${kb.id} ${kb.title} ${kb.category || ''} ${kb.summary || ''} ${(kb.approvedSteps || []).join(' ')}`.toLowerCase();
+        const hits = tokens.filter(t => hay.includes(t)).length;
+        const exactPhrase = hay.includes(q.toLowerCase()) ? 3 : 0;
+        return { kb, score: hits + exactPhrase };
+      })
+      .filter(x => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+
+    for (const item of scored) {
+      if (resultsMap.size >= limit) break;
+      resultsMap.set(item.kb.id, item.kb);
+    }
+  }
+
+  return Array.from(resultsMap.values()).slice(0, limit);
 }
 
 // Offline/Fallback High-Fidelity Assistant Generator (Executive-Grade Management Format)
@@ -9092,6 +9187,7 @@ function generateIntelligentChatFallback(
 
   const reports = (allReports && allReports.length > 0) ? allReports : (processedReportsCache || []);
   const empathyIncidents = currentActivityIncidents || [];
+  const sampleInc = reports[0]?.ticket?.incNumber || empathyIncidents[0]?.incNumber || 'INC0007001';
 
   // 1. Empathy Dashboard breakdown / Open tickets breakdown
   const isEmpathyQuery = (
@@ -9108,6 +9204,15 @@ function generateIntelligentChatFallback(
     (query.includes('workspace') && !query.includes('empathy'))
   );
 
+  const isCriticalViolationsQuery = (
+    query.includes('critical') ||
+    query.includes('violation') ||
+    query.includes('low score') ||
+    query.includes('below 50') ||
+    query.includes('failing') ||
+    query.includes('breach')
+  );
+
   const isTotalTicketQuery = (
     query.includes('how many tickets') || 
     query.includes('total tickets') || 
@@ -9116,17 +9221,18 @@ function generateIntelligentChatFallback(
     query.includes('assignment group breakdown')
   );
 
-  // Group specific lookup
-  const knownGroups = [
-    { key: 'network', label: 'Network' },
-    { key: 'hardware', label: 'Hardware' },
-    { key: 'software', label: 'Software' },
-    { key: 'database', label: 'Database' },
-    { key: 'service desk', label: 'Service Desk' },
-    { key: 'openspace', label: 'Openspace' },
-    { key: 'inquiry', label: 'Inquiry / Help' }
-  ];
-  const matchedGroupObj = knownGroups.find(g => query.includes(g.key));
+  // Dynamically match any real assignment group present in caches or ServiceNow groups
+  const candidateGroupNames = Array.from(new Set([
+    ...cachedServiceNowGroups,
+    ...reports.map((r: any) => r.ticket?.assignmentGroup).filter(Boolean),
+    ...empathyIncidents.map((i: any) => i.assignmentGroup).filter(Boolean)
+  ]));
+  const matchedGroupName = candidateGroupNames
+    .filter(g => g && g.length >= 3 && query.includes(g.toLowerCase()))
+    .sort((a, b) => b.length - a.length)[0];
+  const matchedGroupObj = matchedGroupName
+    ? { key: matchedGroupName.toLowerCase(), label: matchedGroupName }
+    : undefined;
 
   // 1. Specific incident lookup (e.g. INC0000004 or sys_id)
   const incMatches = (messageText || '').match(/INC00\d+|INC\d+/gi);
@@ -9219,6 +9325,55 @@ Incident **${matchedNo}** was not found in active ServiceNow records or local te
         "List active ITIL audit rules"
       ];
     }
+  } else if (isCriticalViolationsQuery && !matchedGroupObj) {
+    toolsCalled.push("checklist_audit_telemetry", "empathy_dashboard_telemetry");
+    sourcesUsed.push("Workspace Checklist Quality Engine", "Incident Empathy Dashboard");
+
+    const criticalReports = [...reports]
+      .filter(r => r.statusColor === 'Red' || (r.percentage ?? 100) < 50)
+      .sort((a, b) => (a.percentage ?? 0) - (b.percentage ?? 0))
+      .slice(0, 10);
+    const breachedOpen = [...empathyIncidents]
+      .filter(i => i.notificationStatus?.includes('BREACHED') || i.complianceStatus === 'NON-COMPLIANT')
+      .sort((a, b) => (b.hoursIdle || 0) - (a.hoursIdle || 0))
+      .slice(0, 10);
+
+    let critTable = "| Incident | Assignment Group | Assignee | Score | Status | Top Finding |\n|---|---|---|:---:|:---:|---|\n";
+    if (criticalReports.length > 0) {
+      criticalReports.forEach(r => {
+        const finding = String(r.generalComments || 'Checklist gap detected').replace(/\s+/g, ' ').slice(0, 90);
+        critTable += `| **${r.ticket?.incNumber}** | ${r.ticket?.assignmentGroup || 'Unassigned'} | ${r.ticket?.assignee || 'Unassigned'} | ${r.percentage}% | ${r.statusColor} | ${finding} |\n`;
+      });
+    } else {
+      critTable += "| None | - | - | - | - | No Red-rated (<50%) audit reports currently loaded. |\n";
+    }
+
+    let breachTable = "| Incident | Assignment Group | Idle Hours | SLA Status | Compliance |\n|---|---|---:|:---:|:---:|\n";
+    if (breachedOpen.length > 0) {
+      breachedOpen.forEach(i => {
+        breachTable += `| **${i.incNumber}** | ${i.assignmentGroup || 'Unassigned'} | ${i.hoursIdle}h | ${i.notificationStatus} | ${i.complianceStatus} |\n`;
+      });
+    } else {
+      breachTable += "| None | - | - | - | No breached/non-compliant open incidents currently loaded. |\n";
+    }
+
+    reply = `### Critical Compliance & SLA Violations Snapshot
+
+#### 1. Critical Audit Violations (Workspace Checklist — ${criticalReports.length} Red Incidents)
+${critTable}
+
+#### 2. SLA Idle Breaches & Non-Compliant Open Tickets (${breachedOpen.length} Flagged)
+${breachTable}
+
+#### 3. Immediate Actions
+1. Review all Red-rated incidents above and remediate missing CI, technical description, or KB article fields.
+2. Post fresh diagnostic work notes on any open tickets exceeding 24h idle.`;
+
+    suggestions = [
+      `Check status of ${criticalReports[0]?.ticket?.incNumber || breachedOpen[0]?.incNumber || sampleInc}`,
+      "Breakdown by assignment group for workspace checklist",
+      "List active ITIL audit rules"
+    ];
   } else if (matchedGroupObj && !query.includes('how many') && !query.includes('total tickets')) {
     // Specific Assignment Group Management Dossier
     const targetGroup = matchedGroupObj.label;
@@ -9406,34 +9561,42 @@ ${table}
     toolsCalled.push("platform_telemetry");
     sourcesUsed.push("ServiceNow Incident Compliance Platform");
 
+    const empGroupLines = Object.entries(
+      empathyIncidents.reduce((acc: Record<string, number>, i: any) => {
+        const g = i.assignmentGroup || 'Unassigned Group';
+        acc[g] = (acc[g] || 0) + 1;
+        return acc;
+      }, {})
+    ).map(([g, c]) => `- **${g}**: ${c} tickets`).join('\n') || '- No active open incidents loaded.';
+
+    const chkGroupTotals = reports.reduce<Record<string, { count: number; sum: number }>>((acc, r: any) => {
+      const g = r.ticket?.assignmentGroup || 'Unassigned Group';
+      if (!acc[g]) acc[g] = { count: 0, sum: 0 };
+      acc[g].count += 1;
+      acc[g].sum += (r.percentage || 0);
+      return acc;
+    }, {});
+    const chkGroupLines = Object.entries(chkGroupTotals)
+      .map(([g, d]) => `- **${g}**: ${d.count} tickets (Average Score: ${Math.round(d.sum / d.count)}%)`)
+      .join('\n') || '- No audited checklist incidents loaded.';
+
     reply = `### Enterprise Incident Portfolio Governance Summary
 
-The ServiceNow Incident Compliance Platform actively tracks and audits **${reports.length + empathyIncidents.length} total incident records** across two specialized operational governance dashboards:
+The ServiceNow Incident Compliance Platform actively tracks **${reports.length + empathyIncidents.length} total incident records** across two dashboards:
 
 #### 1. Incident Empathy Dashboard (${empathyIncidents.length} Open Incidents)
-Monitors live ongoing unresolved tickets for idle duration, customer touchpoint quality, and SLA breach warnings:
-- **Network**: 3 tickets (All breached >24h)
-- **Hardware**: 2 tickets
-- **Service Desk**: 2 tickets
-- **Software**: 2 tickets
-- **Openspace**: 1 ticket
-- **Unassigned Group**: 4 tickets
+${empGroupLines}
 
-#### 2. Workspace Checklist (${reports.length} Resolved Incidents)
-Audits completed tickets against 13 mandatory ITIL compliance checkpoints:
-- **Hardware**: 4 tickets (Average Score: 32%)
-- **Database**: 2 tickets (Average Score: 35%)
-- **Network**: 2 tickets (Average Score: 28%)
-- **Service Desk**: 1 ticket (Average Score: 78%)
-- **Unassigned Group**: 5 tickets (Average Score: 31%)
+#### 2. Workspace Checklist (${reports.length} Audited Incidents)
+${chkGroupLines}
 
 **Next Recommended Action**:
-Select an assignment group (e.g. "Network", "Hardware", "Service Desk") or enter a specific incident ID (e.g. \`INC0000004\`) for an in-depth audit dossier.`;
+Select an assignment group or enter a specific incident ID (e.g. \`${sampleInc}\`) for a detailed dossier.`;
 
     suggestions = [
       "Breakdown by assignment group for empathy dashboard",
       "Breakdown by assignment group for workspace checklist",
-      "Check status of INC0000004"
+      `Check status of ${sampleInc}`
     ];
   } else if (query.includes('vpn') || query.includes('anyconnect') || query.includes('tunnel')) {
     toolsCalled.push("confluence_search");
@@ -9581,78 +9744,82 @@ app.post('/api/chat-bot', async (req, res) => {
       return res.json(fallback);
     }
 
-    // Immediate ticket context lookup if incident number mentioned
+    // Immediate ticket context lookup (local caches + live ServiceNow fallback) if incident number mentioned
     const incMatches = currentMsg.match(/INC00\d+|INC\d+/gi);
     let specificIncContext = '';
+    const preloadedTicketSources: string[] = [];
     if (incMatches && incMatches.length > 0) {
-      const cleanIncNumbers = incMatches.map(m => m.toUpperCase());
-      const foundIncDetails = (masterLiveTickets.length > 0 ? masterLiveTickets : allReports.map((r: any) => r.ticket)).filter((t: any) => 
-        cleanIncNumbers.includes(String(t?.incNumber || '').toUpperCase())
-      );
-      if (foundIncDetails.length > 0) {
-        specificIncContext = `\n\n[IMMEDIATE SERVICENOW TICKET CONTEXT DETECTED]:\n` + foundIncDetails.map((t: any) => {
-          return `Ticket ${t.incNumber}:
-- State: ${t.incidentState} (Previous: ${t.previousState || 'N/A'})
-- Assignee: ${t.assignee} (Manager: ${t.assigneeManager || 'Unassigned'})
-- Assignment Group: ${t.assignmentGroup}
-- Short Description: "${t.shortDescription}"
-- Technical Description: "${t.technicalDescription}"
-- Resolution Description: "${t.resolutionDescription || 'None'}"
-- Knowledge Article: "${t.knowledgeArticle || 'None'}"
-- Closure Codes: Code 1="${t.closureCode1}", Code 2="${t.closureCode2}", Solution="${t.solutionCode}"
-- Activity Log Transitions: "${t.activityLogs || 'None'}"`;
-        }).join('\n\n');
+      const cleanIncNumbers: string[] = Array.from(new Set<string>(incMatches.map(m => m.toUpperCase()))).slice(0, 3);
+      const resolvedList = await Promise.all(cleanIncNumbers.map(inc => resolveIncidentForChat(inc, allReports)));
+      const foundSections: string[] = [];
+
+      for (let idx = 0; idx < cleanIncNumbers.length; idx++) {
+        const incId = cleanIncNumbers[idx];
+        const { ticket: t, report: rep, empathy: emp, source } = resolvedList[idx];
+        if (t || rep || emp) {
+          preloadedTicketSources.push(`ServiceNow Incident (${incId}${source === 'servicenow_live' ? ' - Live Table API' : ''})`);
+          const lines: string[] = [`Ticket ${incId} (Source: ${source}):`];
+          if (t) {
+            lines.push(`- State: ${t.incidentState || 'Unknown'} (Previous: ${t.previousState || 'N/A'})`);
+            lines.push(`- Assignee: ${t.assignee || 'Unassigned'} (Manager: ${t.assigneeManager || 'Unassigned'})`);
+            lines.push(`- Assignment Group: ${t.assignmentGroup || 'Unspecified'}`);
+            lines.push(`- Affected CI: ${t.affectedCi || t.cmdbCi || 'None'} | Suspected CI: ${t.suspectedCi || 'None'}`);
+            lines.push(`- Short Description: "${String(t.shortDescription || '').slice(0, 300)}"`);
+            lines.push(`- Technical Description: "${String(t.technicalDescription || '').slice(0, 600)}"`);
+            lines.push(`- Resolution Description: "${String(t.resolutionDescription || 'None').slice(0, 600)}"`);
+            lines.push(`- Knowledge Article: "${t.knowledgeArticle || 'None'}"`);
+            lines.push(`- Closure Codes: Code 1="${t.closureCode1 || ''}", Code 2="${t.closureCode2 || ''}", Solution="${t.solutionCode || ''}"`);
+            lines.push(`- Activity Logs (latest): "${String(t.activityLogs || 'None').slice(0, 800)}"`);
+          }
+          if (rep) {
+            const failingMetrics = Object.entries(rep.scores || {})
+              .filter(([, v]: any) => v && v.rating && v.rating !== 'Pass')
+              .map(([k, v]: any) => `${k}: ${v.rating} (${v.score}/2)`)
+              .join(', ');
+            lines.push(`- Audit Score: ${rep.percentage}% (${rep.statusColor}, Total ${rep.totalScore}/26)`);
+            lines.push(`- Failing Audit Metrics: ${failingMetrics || 'None'}`);
+            lines.push(`- Auditor Summary: ${String(rep.generalComments || '').slice(0, 400)}`);
+          }
+          if (emp) {
+            lines.push(`- Empathy SLA: ${emp.hoursIdle}h idle | ${emp.notificationStatus} | Compliance: ${emp.complianceStatus} | Quality: ${emp.qualityCheck}`);
+          }
+          foundSections.push(lines.join('\n'));
+        } else {
+          foundSections.push(`Ticket ${incId}: Not found in local caches or live ServiceNow Table API.`);
+        }
+      }
+
+      if (foundSections.length > 0) {
+        specificIncContext = `\n\n[PRE-LOADED SERVICENOW TICKET DOSSIER — DO NOT RE-CALL servicenow_lookup FOR THESE TICKETS]:\n` + foundSections.join('\n\n');
       }
     }
 
-    // Build comprehensive live system prompt containing full telemetry of both dashboards
+    // Build compact live system prompt containing telemetry summary
     const liveTelemetry = buildComprehensiveAgentContext();
-    const ENTERPRISE_SYSTEM_INSTRUCTION = `You are an elite, world-class enterprise IT Operations and Compliance Governance AI Assistant (matching the responsiveness, intelligence, and clarity of Claude, ChatGPT, and Gemini).
-You have full real-time access to the enterprise ServiceNow Incident Compliance Platform.
+    const ENTERPRISE_SYSTEM_INSTRUCTION = `You are an enterprise IT Operations and ServiceNow Compliance Governance AI Assistant.
+You have real-time access to the ServiceNow Incident Compliance Platform.
 
 ${liveTelemetry}
 ${specificIncContext}
 
-## MANDATORY SECURITY, PRIVACY & PRESENTATION RULES:
-1. ZERO URLS: NEVER output any URLs, hyperlinks, or web addresses (no http://, no https://, no web links).
-2. ZERO PATHS: NEVER output any API paths, endpoints, or file paths (absolutely NO "/api/...", NO ".do", NO endpoint routes, NO directory paths).
-3. ZERO CREDENTIALS: NEVER output any credentials, usernames, passwords, API keys, tokens, or instance hostnames.
-4. TICKET PRESENTATION: Always present ticket numbers as clean bold identifiers (e.g. **INC0000003** or INC0000004). Never create a "Direct Link" column and never wrap ticket numbers in markdown URLs or paths.
+## MANDATORY SECURITY & PRESENTATION RULES:
+1. ZERO URLS: NEVER output http://, https://, or web links.
+2. ZERO PATHS: NEVER output /api/..., .do routes, or file paths.
+3. ZERO CREDENTIALS: NEVER output usernames, passwords, API keys, tokens, or instance hostnames.
+4. TICKET PRESENTATION: Present ticket numbers as bold identifiers (e.g. **INC0007001**).
 
-## EXECUTIVE DOCUMENTATION & PROFESSIONAL OUTPUT STANDARD:
-Your responses are directly reviewed by IT Service Owners, Audit Committees, CISOs, and Senior IT Executives to prepare official management documentation. ALWAYS structure your responses with in-depth, rigorous, professional operational standards:
-
-1. EXECUTIVE BRIEFING / OVERVIEW:
-   - Begin with an executive summary detailing total volume, portfolio compliance score, SLA status, and primary risk exposure.
-
-2. STRUCTURED AUDIT & TELEMETRY TABLES:
-   - Always present multi-column structured Markdown tables with exact counts, percentages, and status indicators.
-   - For assignment groups: Include Assignment Group, Ticket Counts, Average Score/Compliance %, Status Distribution, Critical Issues, and Incident IDs.
-   - For incident deep-dives: Provide an Incident Dossier table containing Ticket ID, Assignee, Assignment Group, State, Quality Score, CI Mapping, and SLA Idle Time.
-
-3. ROOT-CAUSE & ITIL AUDIT GAP ANALYSIS:
-   - Do not just report raw numbers; explain the underlying ITIL compliance reasons.
-   - Highlight specific criteria gaps: CI Alignment, Technical Description Depth (minimum 50 chars), Daily Transition Integrity, 8-Point Resolution Documentation, and KB Article citations.
-
-4. ACTIONABLE REMEDIATION ROADMAP FOR MANAGEMENT:
-   - Provide concrete, numbered, prioritized corrective action items with owners, target timeframes, and standard operating procedures.
-   - Distinguish between immediate 24-hour tactical actions (e.g. clearing breached idle states) and strategic quality improvements (e.g. documentation coaching).
-
-5. KEY RISK INDICATORS (KRIs) & GOVERNANCE SIGN-OFF BLOCK:
-   - Include a concise 3-4 bullet KRI snapshot (e.g. Total Breaches, Under-performing Groups, SLA Risk Score) ready for management audit documentation.
-
-## YOUR CORE OPERATIONAL PRINCIPLES:
-1. FULL DASHBOARD KNOWLEDGE: You possess complete live awareness of BOTH dashboards:
-   - **Workspace Checklist**: 14 Resolved Incident Quality Audits (scores, distributions, failing ITIL checkpoints, breakdown by assignment group).
-   - **Incident Empathy Dashboard**: All Open Ongoing Incidents (idle hours, warning states, work note quality ratings, breakdown by assignment group).
-2. ACCURATE BREAKDOWNS: When asked for counts or breakdowns by assignment group (for empathy dashboard or workspace checklist), ALWAYS provide exact numbers and clean Markdown tables directly from the live telemetry above. Never claim you lack breakdown counts or context data.
-3. IN-DEPTH ACTIONABLE ANSWERS: Answer questions thoroughly, professionally, and clearly. Use bold headers, bullet points, clean markdown tables, and code blocks where helpful. Never output terse 2-line replies.
-4. TROUBLESHOOTING RUNBOOKS: For technical support questions (VPN, password resets, print spooler, AD), provide numbered, step-by-step procedures without any URLs, paths, or credential details.
+## RESPONSE QUALITY & BREVITY FOR REAL-TIME CHAT:
+- Be accurate, crisp, and directly answer what the user asked using only verified telemetry/tool data above.
+- For a specific ticket lookup: provide a structured Markdown Dossier table (ID, State, Assignee, Group, CI, Audit Score / SLA Status) + key findings & 2–3 concrete next actions. If not found, state clearly that it was not found in active ServiceNow records.
+- For assignment group / dashboard questions: provide exact counts and a clean Markdown table from live telemetry.
+- For technical / KB questions: call \`confluence_search\` to fetch relevant KB runbooks and present clear numbered steps.
+- For rules questions: list enabled ITIL rules and weights clearly.
+- Keep responses focused and readable (do not pad simple lookups with unnecessary boilerplate).
 
 ## Structured Output Contract
 Append a JSON block at the very end of your response formatted exactly as:
 {"answered": true, "sources_used": ["..."], "tools_called": ["..."], "needs_followup": false, "followup_reason": null}
-Wrapped in a json markdown block.`;
+Wrapped in a \`\`\`json markdown block.`;
 
     // Tool function declarations
     const servicenowLookupDeclaration = {
@@ -9698,31 +9865,47 @@ Wrapped in a json markdown block.`;
       }
     }
 
-    const toolsCalled: string[] = [];
-    const sourcesUsed: string[] = ["ServiceNow Real-Time Telemetry"];
+    const toolsCalled: string[] = preloadedTicketSources.length > 0 ? ["servicenow_lookup"] : [];
+    const sourcesUsed: string[] = ["ServiceNow Real-Time Telemetry", ...preloadedTicketSources];
+    const sampleTicketId = allReports[0]?.ticket?.incNumber || currentActivityIncidents[0]?.incNumber || 'INC0007001';
 
-    try {
+    const runChatLoopWithGemini = async () => {
       let loopCount = 0;
-      const maxLoops = 3;
+      const maxLoops = 2;
+      const chatStartMs = Date.now();
+      const CHAT_DEADLINE_MS = 22000;
 
       while (loopCount < maxLoops) {
+        if (Date.now() - chatStartMs > CHAT_DEADLINE_MS) {
+          throw new Error("Chat LLM budget exceeded 22s deadline");
+        }
         loopCount++;
 
-        const response = await callGeminiGenerateWithFallback({
-          model: GEMINI_PRIMARY_MODEL,
-          contents: chatHistory,
-          config: {
-            systemInstruction: ENTERPRISE_SYSTEM_INSTRUCTION,
-            tools: [{
-              functionDeclarations: [
-                servicenowLookupDeclaration,
-                confluenceSearchDeclaration,
-                listActiveRulesDeclaration
-              ]
-            }],
-            temperature: 0.2
-          }
-        }, "chatbot api");
+        const remainingMs = Math.max(4000, CHAT_DEADLINE_MS - (Date.now() - chatStartMs));
+        let deadlineTimer: NodeJS.Timeout | undefined;
+        const response: any = await Promise.race([
+          callGeminiGenerateWithFallback({
+            model: GEMINI_PRIMARY_MODEL,
+            contents: chatHistory,
+            fastThinking: true,
+            config: {
+              systemInstruction: ENTERPRISE_SYSTEM_INSTRUCTION,
+              tools: [{
+                functionDeclarations: [
+                  servicenowLookupDeclaration,
+                  confluenceSearchDeclaration,
+                  listActiveRulesDeclaration
+                ]
+              }],
+              temperature: 0.2
+            }
+          }, "chatbot api"),
+          new Promise((_, reject) => {
+            deadlineTimer = setTimeout(() => reject(new Error(`Chat LLM timed out after ${remainingMs}ms`)), remainingMs);
+          })
+        ]).finally(() => {
+          if (deadlineTimer) clearTimeout(deadlineTimer);
+        });
 
         if (!response) {
           throw new Error("Chat model temporarily unavailable");
@@ -9740,15 +9923,15 @@ Wrapped in a json markdown block.`;
           const suggestions: string[] = [
             "Breakdown by assignment group for empathy dashboard",
             "Breakdown by assignment group for workspace checklist",
-            "Check status of INC0000004",
+            `Check status of ${sampleTicketId}`,
             "List active ITIL audit rules"
           ];
 
-          return res.json({
+          return {
             reply: cleanReply || "I have analyzed your request against live ServiceNow records. What would you like to inspect next?",
             contract,
             suggestions
-          });
+          };
         }
 
         // Execute function calls
@@ -9760,51 +9943,40 @@ Wrapped in a json markdown block.`;
             if (name === "servicenow_lookup") {
               const { ticket_id } = args as any;
               const cleanId = String(ticket_id || '').trim().toUpperCase();
-              toolsCalled.push("servicenow_lookup");
+              if (!toolsCalled.includes("servicenow_lookup")) toolsCalled.push("servicenow_lookup");
 
-              let found = masterLiveTickets.find(t => 
-                (t.incNumber && t.incNumber.toUpperCase() === cleanId) ||
-                (t.id && t.id.toLowerCase() === cleanId.toLowerCase())
-              );
-              if (!found) {
-                const rep = processedReportsCache.find(r => 
-                  (r.ticket?.incNumber && r.ticket.incNumber.toUpperCase() === cleanId) ||
-                  (r.ticket?.id && r.ticket.id.toLowerCase() === cleanId.toLowerCase())
-                );
-                if (rep) found = rep.ticket;
-              }
-              if (!found) {
-                const emp = currentActivityIncidents.find(i => i.incNumber && i.incNumber.toUpperCase() === cleanId);
-                if (emp) found = emp as any;
-              }
-
-              if (found) {
-                sourcesUsed.push(`ServiceNow Table API (${found.incNumber})`);
+              const resolved = await resolveIncidentForChat(cleanId, allReports);
+              if (resolved.ticket || resolved.report || resolved.empathy) {
+                const found = resolved.ticket || resolved.report?.ticket || resolved.empathy;
+                sourcesUsed.push(`ServiceNow Table API (${cleanId})`);
                 result = {
                   found: true,
-                  ticket_id: found.incNumber,
-                  state: found.incidentState || 'In Progress',
-                  assignee: found.assignee,
-                  assignment_group: found.assignmentGroup,
-                  short_description: found.shortDescription,
-                  technical_description: found.technicalDescription,
-                  resolution_description: found.resolutionDescription
+                  source: resolved.source,
+                  ticket_id: found?.incNumber || cleanId,
+                  state: found?.incidentState || 'In Progress',
+                  assignee: found?.assignee || 'Unassigned',
+                  assignment_group: found?.assignmentGroup || 'Unspecified',
+                  affected_ci: found?.affectedCi || found?.cmdbCi || 'None',
+                  short_description: found?.shortDescription || '',
+                  technical_description: String(found?.technicalDescription || '').slice(0, 600),
+                  resolution_description: String(found?.resolutionDescription || '').slice(0, 600),
+                  audit_score: resolved.report ? `${resolved.report.percentage}% (${resolved.report.statusColor})` : null,
+                  audit_comments: resolved.report?.generalComments || null,
+                  empathy_sla: resolved.empathy ? `${resolved.empathy.hoursIdle}h idle (${resolved.empathy.notificationStatus}, ${resolved.empathy.complianceStatus})` : null
                 };
               } else {
-                result = { found: false, message: `Ticket ${cleanId} not found in local cache.` };
+                result = { found: false, message: `Ticket ${cleanId} was not found in local cache or live ServiceNow Table API.` };
               }
             } else if (name === "confluence_search") {
               const { query } = args as any;
-              toolsCalled.push("confluence_search");
-              const qLower = String(query || '').toLowerCase();
-              const matched = currentKnowledgeArticles.filter(kb =>
-                kb.title.toLowerCase().includes(qLower) ||
-                kb.summary.toLowerCase().includes(qLower) ||
-                (kb.category && kb.category.toLowerCase().includes(qLower))
-              ).slice(0, 3);
+              if (!toolsCalled.includes("confluence_search")) toolsCalled.push("confluence_search");
+              const matched = await searchKnowledgeArticlesForChat(String(query || ''), 3);
+              if (matched.length > 0) {
+                sourcesUsed.push(...matched.map((m: any) => `${m.id}: ${m.title}`));
+              }
               result = { found: matched.length > 0, articles: matched };
             } else if (name === "list_active_rules") {
-              toolsCalled.push("list_active_rules");
+              if (!toolsCalled.includes("list_active_rules")) toolsCalled.push("list_active_rules");
               result = {
                 rules: currentOverallRules.filter(r => r.isEnabled).map(r => ({
                   code: r.ruleCode,
@@ -9836,24 +10008,52 @@ Wrapped in a json markdown block.`;
         });
       }
 
-      // If finished loops without return
+      // If finished loops without final text, synthesize cleanly
       const lastModelMsg = [...chatHistory].reverse().find(m => m.role === 'model' || m.role === 'assistant');
-      const fallbackReply = lastModelMsg?.parts?.[0]?.text || "Completed operational analysis. Please let me know if you need additional details.";
-      const { cleanReply, contract } = parseChatReplyAndContract(fallbackReply, toolsCalled, sourcesUsed);
+      const textPart = lastModelMsg?.parts?.find((p: any) => typeof p?.text === 'string')?.text;
+      if (textPart) {
+        const { cleanReply, contract } = parseChatReplyAndContract(textPart, toolsCalled, sourcesUsed);
+        return {
+          reply: cleanReply,
+          contract,
+          suggestions: [
+            "Breakdown by assignment group for empathy dashboard",
+            "Breakdown by assignment group for workspace checklist",
+            `Check status of ${sampleTicketId}`
+          ]
+        };
+      }
+      throw new Error("Chat tool loop completed without final text response");
+    };
 
-      return res.json({
-        reply: cleanReply,
-        contract,
-        suggestions: [
-          "Breakdown by assignment group for empathy dashboard",
-          "Breakdown by assignment group for workspace checklist",
-          "Check status of INC0000004"
-        ]
-      });
-
+    try {
+      const chatOutcome = await runChatLoopWithGemini();
+      return res.json(chatOutcome);
     } catch (geminiErr: any) {
       handleGeminiError(geminiErr, "chatbot api");
+      // Enrich fallback with live ServiceNow lookup / KB search if applicable
       const fallback = generateIntelligentChatFallback(currentMsg, allReports, true);
+      if (incMatches && incMatches.length > 0 && fallback.contract?.needs_followup) {
+        const resolved = await resolveIncidentForChat(incMatches[0].toUpperCase(), allReports);
+        if (resolved.ticket) {
+          const t = resolved.ticket;
+          fallback.reply = `### Incident Governance Dossier: ${t.incNumber} *(Live ServiceNow Lookup)*\n\n| Attribute | Details |\n|---|---|\n| **Incident ID** | **${t.incNumber}** |\n| **State** | ${t.incidentState || 'Unknown'} |\n| **Assignment Group** | **${t.assignmentGroup || 'Unspecified'}** |\n| **Assignee** | ${t.assignee || 'Unassigned'} |\n| **Affected CI** | ${t.affectedCi || t.cmdbCi || 'None'} |\n| **Short Description** | ${t.shortDescription || 'None'} |\n\n- **Technical Details**: ${String(t.technicalDescription || 'None recorded').slice(0, 300)}\n- **Resolution Notes**: ${String(t.resolutionDescription || 'None recorded').slice(0, 300)}`;
+          fallback.contract.answered = true;
+          fallback.contract.needs_followup = false;
+          fallback.contract.followup_reason = null;
+          fallback.contract.sources_used = [`ServiceNow Table API (${t.incNumber})`];
+        }
+      } else if (/(kb|runbook|sop|troubleshoot|how to|vpn|password|error|outlook|database)/i.test(currentMsg)) {
+        const kbHits = await searchKnowledgeArticlesForChat(currentMsg, 3);
+        if (kbHits.length > 0) {
+          const kbList = kbHits.map((k: any, i: number) =>
+            `#### ${i + 1}. ${k.id}: ${k.title}\n- **Category**: ${k.category || 'General'}\n- **Summary**: ${String(k.summary || '').slice(0, 300)}\n${Array.isArray(k.approvedSteps) && k.approvedSteps.length > 0 ? k.approvedSteps.slice(0, 5).map((s: string, si: number) => `  ${si + 1}. ${s}`).join('\n') : ''}`
+          ).join('\n\n');
+          fallback.reply = `### Knowledge Base & Runbook Matches\n\n${kbList}`;
+          fallback.contract.tools_called = ['confluence_search'];
+          fallback.contract.sources_used = kbHits.map((k: any) => `${k.id}: ${k.title}`);
+        }
+      }
       return res.json(fallback);
     }
   } catch (err: any) {
@@ -12506,9 +12706,9 @@ async function runBackgroundServiceNowSync(isAutoFetch: boolean = true) {
               assignmentGroup: getSnowValue(inc, ['assignment_group', 'u_assignment_group']) || "Unassigned Group",
               assigneeManager: getSnowValue(inc, ['resolved_by', 'u_assignee_manager', 'manager', 'u_manager']) || "Live Manager",
               createdDate: getSnowValue(inc, ['sys_created_on', 'sys_created_on_value', 'u_created_date']) || new Date().toISOString(),
-              closedDate: getSnowValue(inc, ['closed_at', 'sys_updated_on', 'u_closed_date']) || new Date().toISOString(),
+              closedDate: getSnowValue(inc, ['closed_at', 'u_closed_date']) || "",
               incidentState: getSnowValue(inc, ['incident_state', 'state']) || "Active",
-              previousState: getSnowValue(inc, ['u_previous_state', 'u_prev_state']) || "In Progress",
+              previousState: getSnowValue(inc, ['u_previous_state', 'u_prev_state']) || "",
               activityLogs: getSnowValue(inc, ['comments_and_work_notes', 'work_notes', 'comments', 'u_activity_log']) || "",
               shortDescription: getSnowValue(inc, ['short_description']) || "",
               technicalDescription: getSnowValue(inc, ['description', 'u_technical_description']) || "",

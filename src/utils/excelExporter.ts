@@ -1,4 +1,4 @@
-import { TicketAuditReport } from '../types';
+import { TicketAuditReport, hasBypassedResolvedBuffer } from '../types';
 
 const esc = (val: any): string => {
   if (val === undefined || val === null) return '';
@@ -31,17 +31,7 @@ export const exportToColorfulExcel = (fileNamePrefix: string, isMonthlyConsolida
   const amberCount = rawTickets.filter(r => r.percentage >= 70 && r.percentage < 90).length;
   const redCount = rawTickets.filter(r => r.percentage < 70).length;
 
-  const bypassedTickets = rawTickets.filter(r => {
-    const logs = r.ticket.activityLogs ? r.ticket.activityLogs.toLowerCase() : '';
-    const stateVal = r.ticket.incidentState ? r.ticket.incidentState.toLowerCase() : '';
-    const prevStateVal = r.ticket.previousState ? r.ticket.previousState.toLowerCase() : '';
-    const hasProgress = logs.includes('progress') || logs.includes('open') || logs.includes('active') || stateVal.includes('progress') || stateVal.includes('open') || stateVal.includes('active') || prevStateVal.includes('progress') || prevStateVal.includes('open') || prevStateVal.includes('active');
-    const hasResolved = logs.includes('resolve') || logs.includes('resolved') || logs.includes('propose') || logs.includes('draft') || logs.includes('review') || stateVal.includes('resolve') || stateVal.includes('resolved') || stateVal.includes('propose') || prevStateVal.includes('resolve') || prevStateVal.includes('resolved') || prevStateVal.includes('propose') || stateVal === '6' || prevStateVal === '6';
-    const hasClosed = logs.includes('confirm') || logs.includes('close') || logs.includes('closed') || stateVal.includes('closed') || stateVal.includes('confirm') || stateVal === '7' || prevStateVal === '7';
-    const prevIsProgress = prevStateVal.includes('progress') || prevStateVal.includes('active') || prevStateVal.includes('work') || prevStateVal.includes('open');
-    const currIsClosed = stateVal.includes('closed') || stateVal === '7';
-    return (prevIsProgress && currIsClosed && !hasResolved) || (hasProgress && hasClosed && !hasResolved);
-  });
+  const bypassedTickets = rawTickets.filter(r => hasBypassedResolvedBuffer(r.ticket));
 
   // Calculate stats by manager
   const mgrMap: Record<string, { sumScores: number; count: number; fails: number }> = {};
@@ -520,12 +510,7 @@ export const exportToColorfulExcel = (fileNamePrefix: string, isMonthlyConsolida
     const pct = r.percentage;
     const scoreStyle = pct >= 90 ? 'ComplianceGreen' : pct >= 70 ? 'ComplianceAmber' : 'ComplianceRed';
 
-    const logs = r.ticket.activityLogs ? r.ticket.activityLogs.toLowerCase() : '';
-    const stateVal = r.ticket.incidentState ? r.ticket.incidentState.toLowerCase() : '';
-    const hasProgress = logs.includes('progress') || logs.includes('open') || logs.includes('active') || stateVal.includes('progress') || stateVal.includes('open') || stateVal.includes('active');
-    const hasPropose = logs.includes('propose') || logs.includes('draft') || logs.includes('review') || stateVal.includes('propose') || stateVal.includes('proposed') || stateVal.includes('solve');
-    const hasConfirm = logs.includes('confirm') || logs.includes('solve') || logs.includes('close') || logs.includes('solv') || stateVal.includes('closed') || stateVal.includes('resolved') || stateVal.includes('confirm');
-    const hasBypass = hasProgress && hasConfirm && !hasPropose;
+    const hasBypass = hasBypassedResolvedBuffer(r.ticket);
 
     // Grab metric safety scores (handling fallback properties)
     const affectedCiScore = r.scores?.affectedCi?.score ?? 0;

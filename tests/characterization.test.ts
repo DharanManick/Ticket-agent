@@ -134,3 +134,45 @@ test('Incident Classification (CI-03): isEmpathyEligibleTicket strictly identifi
   assert.strictEqual(isEmpathyEligibleTicket({}), true); // Default untyped object without closed/resolved indicators
 });
 
+test('Incident Classification (CI-04): hasBypassedResolvedBuffer only flags Closed tickets that skipped Resolved', async () => {
+  const { hasBypassedResolvedBuffer, stripAuditBotNotes } = await import('../lib/classification');
+
+  // Exact regression: INC0007001 in New state with injected Empathy Desk comment containing "progress" and "confirming"
+  const inc0007001Like = {
+    incNumber: 'INC0007001',
+    incidentState: 'New',
+    previousState: 'In Progress',
+    activityLogs:
+      '2018-10-16 15:47:45 - System Administrator (Work notes)\nUser requested access reset.\n\n' +
+      '[10/21/2026 11:02:17 PM - Incident Empathy Desk]:\nEmpathy Verdict: COMPLIANT\n' +
+      'Logged qualifying progress note confirming active troubleshooting.'
+  };
+  assert.strictEqual(hasBypassedResolvedBuffer(inc0007001Like), false);
+  assert.ok(!stripAuditBotNotes(inc0007001Like.activityLogs).includes('confirming active troubleshooting'));
+  assert.ok(stripAuditBotNotes(inc0007001Like.activityLogs).includes('User requested access reset.'));
+
+  // Open / Active / Resolved / Canceled states must NEVER be flagged as Resolved->Closed bypasses
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: 'New', activityLogs: 'In Progress - confirming closure popup' }), false);
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: 'In Progress', previousState: 'New', activityLogs: 'Called user to confirm if they can close warning' }), false);
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: '2', activityLogs: 'Work in progress, close to root cause' }), false);
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: 'On Hold', activityLogs: 'Waiting on user confirmation to close' }), false);
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: 'Resolved', previousState: 'In Progress', activityLogs: 'In Progress -> Resolved' }), false);
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: '6', previousState: 'In Progress', activityLogs: 'In Progress' }), false);
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: 'Canceled', previousState: 'In Progress', activityLogs: 'In Progress' }), false);
+
+  // True bypasses: Closed tickets moving directly from active/progress without Resolved
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: 'Closed', previousState: 'In Progress', activityLogs: 'Ticket closed by analyst' }), true);
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: '7', previousState: '2', activityLogs: '' }), true);
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: 'Closed', previousState: '', activityLogs: 'Work in progress -> Closed' }), true);
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: 'Closed', previousState: 'In Progress', activityLogs: 'Issue unresolved, closed anyway' }), true);
+
+  // Compliant Closed transitions (went through Resolved / Solve Propose)
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: 'Closed', previousState: 'Resolved', activityLogs: 'Closed' }), false);
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: '7', previousState: 'In Progress', activityLogs: 'In Progress -> Resolved after patch -> Closed' }), false);
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: 'Closed', previousState: '', activityLogs: 'Solve Proposed and confirmed by user' }), false);
+
+  // Empty logs & missing previousState on Closed should not hallucinate an In-Progress jump
+  assert.strictEqual(hasBypassedResolvedBuffer({ incidentState: 'Closed', previousState: '', activityLogs: '' }), false);
+});
+
+

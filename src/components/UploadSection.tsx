@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import * as XLSX from 'xlsx';
-import { Ticket } from '../types';
+import { Ticket, normalizeIncidentState, stripAuditBotNotes } from '../types';
 import { 
   UploadCloud, FileSpreadsheet, CheckCircle2, AlertCircle, ToggleLeft, ToggleRight, Sparkles, Filter, Info, 
   ChevronDown, ChevronUp, BookOpen, Database 
@@ -348,7 +348,7 @@ export default function UploadSection({ onTicketsLoaded, isLoading, triggerPopup
             'prior_state',
             'priorstate'
           ]);
-          const derivedState = rawState || (logs.toLowerCase().includes('confirm') ? 'Closed' : 'Resolved');
+          const derivedState = rawState || normalizeIncidentState(undefined, stripAuditBotNotes(logs));
           
           return {
             id: `excel_ticket_${idx}_${Date.now()}`,
@@ -403,7 +403,10 @@ export default function UploadSection({ onTicketsLoaded, isLoading, triggerPopup
               'openeddate',
               'opened_at'
             ]) || new Date().toISOString()),
-            closedDate: formatToStandardDate(findColumnValue(row, ['closeddate', 'closed_date', 'closed', 'resolveddate', 'resolved', 'resolved_at']) || new Date().toISOString()),
+            closedDate: (() => {
+              const rawClosed = findColumnValue(row, ['closeddate', 'closed_date', 'closed', 'resolveddate', 'resolved', 'resolved_at']);
+              return rawClosed ? formatToStandardDate(rawClosed) : '';
+            })(),
             affectedCi: findColumnValue(row, [
               'Affected Service/CI',
               'affectedci',

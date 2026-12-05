@@ -24,10 +24,8 @@ export function sanitizeChatContent(raw: string): string {
   // 5. Strip credential exposures (passwords, tokens, keys)
   text = text.replace(/(?:password|token|api[_-]?key|secret)\s*[:=]\s*[^\s,;]+/gi, '');
 
-  // 6. Clean up any leftover empty "Direct Link" table columns or empty action text
-  text = text.replace(/\|\s*Direct Link\s*\|/gi, '|');
-  text = text.replace(/\|\s*:\s*---\s*:\s*\|/gi, '|');
-  text = text.replace(/\|\s*---\s*\|/gi, '|');
+  // 6. Clean up any leftover "Direct Link" table column header or empty action text without breaking GFM table separators
+  text = text.replace(/\|\s*Direct Link\s*(?=\|)/gi, '');
   text = text.replace(/\*\*Direct Action\*\*:[^\n]*/gi, '');
 
   return text.trim();
@@ -267,14 +265,22 @@ export default function AIChatInspector({
     return modelMessages[modelMessages.length - 1].id;
   }, [messages]);
 
-  // Quick action starter chips powered by Gemini 3.8 Flash for IT Support
-  const starterChips = [
-    "🔍 Status of INC0000004",
+  // Quick action starter chips anchored to real loaded data when available
+  const sampleTicketId = useMemo(() => {
+    if (selectedTicketNumber) return selectedTicketNumber;
+    if (reports && reports.length > 0 && reports[0]?.ticket?.incNumber) {
+      return reports[0].ticket.incNumber;
+    }
+    return 'INC0007001';
+  }, [reports, selectedTicketNumber]);
+
+  const starterChips = useMemo(() => [
+    `🔍 Status of ${sampleTicketId}`,
     "⚡ How to troubleshoot VPN authentication failure",
     "📖 Lookup KB article for password reset",
     "📋 List active ITIL audit rules",
     "🚨 Which tickets have critical violations?"
-  ];
+  ], [sampleTicketId]);
 
   // Initialize welcoming chat message
   useEffect(() => {
@@ -293,7 +299,7 @@ export default function AIChatInspector({
             followup_reason: null
           },
           suggestions: [
-            "Check status of INC0000004",
+            `Check status of ${sampleTicketId}`,
             "How to troubleshoot VPN authentication failure",
             "List active ITIL audit rules"
           ]
@@ -323,13 +329,16 @@ export default function AIChatInspector({
       };
       setMessages(prev => [...prev, userMsg]);
       setInputValue('');
+    } else {
+      // Clear previous error bubble when retrying so the thread stays clean
+      setMessages(prev => prev.filter(m => !(m.isError && m.rawQuery === finalQuery)));
     }
 
     setIsSending(true);
     triggerPopup('Consulting AI Governance Assistant for real-time operational context...', 'info');
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 45000); // 45-second timeout
+    const timeoutId = setTimeout(() => controller.abort(), 65000); // 65-second client guard (server caps LLM at 22s)
 
     try {
       const dashboardContext = getDashboardContext(reports);
@@ -338,7 +347,7 @@ export default function AIChatInspector({
       // Slicing history: ONLY send the last 10 messages of dialogue context trace
       const validHistory = messages.filter(m => !m.isError).slice(-10);
       const payloadMessages = [...validHistory];
-      if (!isRetry) {
+      if (!isRetry || payloadMessages[payloadMessages.length - 1]?.content !== finalQuery) {
         payloadMessages.push({
           id: `temp_${Date.now()}`,
           role: 'user',
@@ -423,7 +432,7 @@ export default function AIChatInspector({
 
       let friendlyError = err?.message || 'Failed to dispatch chat request.';
       if (err.name === 'AbortError') {
-        friendlyError = 'Request timed out after 45 seconds. Please try again.';
+        friendlyError = 'Request timed out after 65 seconds. Please try again.';
       }
 
       setMessages(prev => [...prev, {
@@ -467,7 +476,7 @@ export default function AIChatInspector({
                 <h4 className="text-xs uppercase font-bold tracking-wider text-gray-200">AI Governance Assistant</h4>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-mono font-bold bg-cyan-500/10 text-cyan-300 border border-cyan-500/25">
                   <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-                  Claude / Gemini Enterprise
+                  Gemini Enterprise
                 </span>
               </div>
               <p className="text-[10.5px] text-gray-500 mt-0.5 font-mono">Real-time ITIL Quality Auditing & RAG Diagnostic Reasoning</p>

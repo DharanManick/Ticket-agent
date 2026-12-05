@@ -161,3 +161,82 @@ export function normalizeIncidentState(rawState?: string | number, fallbackLogs?
   }
   return 'In Progress';
 }
+
+/**
+ * Strips system-injected AI / Quality Audit / Empathy Desk journal blocks so
+ * compliance heuristics evaluate only authentic ServiceNow ticket activity.
+ */
+export function stripAuditBotNotes(logs?: string): string {
+  if (!logs || typeof logs !== 'string') return '';
+  const botBlockRegex = /(?:^|\n)\[[^\]]*?(?:Quality Audit Desk|ITIL Quality Audit Desk|Incident Empathy Desk|Quality Audit - Activity Log Review|Quality Audit Review - Resolved Ticket|Quality Audit Review)[^\]]*\][\s\S]*?(?=\r?\n(?:\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+-|\[\d{1,2}\/\d{1,2}\/\d{4})|$)/gi;
+  return logs
+    .replace(botBlockRegex, '\n')
+    .replace(/^(?:.*?(?:Incident Empathy Desk|Quality Audit Desk|FALSE AUDIT|Audit Verdict:).*)$/gim, '')
+    .trim();
+}
+
+/**
+ * Detects whether a ticket genuinely bypassed the mandatory "Resolved" transitional
+ * buffer by moving straight from an active/in-progress state to "Closed".
+ * Open/New/In Progress/On Hold/Resolved/Canceled tickets can never bypass Resolved -> Closed.
+ */
+export function hasBypassedResolvedBuffer(ticket: any, activityRequiredStates?: string): boolean {
+  if (!ticket || typeof ticket !== 'object') return false;
+
+  const rawState = ticket.incidentState ?? ticket.state ?? ticket.status ?? '';
+  const rawStateLower = String(rawState).trim().toLowerCase();
+  const prevStateRaw = ticket.previousState ?? ticket.prevState ?? '';
+  const prevLower = String(prevStateRaw).trim().toLowerCase();
+  const cleanedLogs = stripAuditBotNotes(ticket.activityLogs || ticket.rawActivityLogs || '');
+  const logsLower = cleanedLogs.toLowerCase();
+
+  const normalizedCurrent = normalizeIncidentState(rawState, cleanedLogs);
+  const isCurrentlyClosed =
+    normalizedCurrent === 'Closed' ||
+    rawStateLower === '7' ||
+    rawStateLower.includes('closed') ||
+    rawStateLower.includes('solve confirm');
+
+  if (!isCurrentlyClosed) {
+    return false;
+  }
+
+  const statesList = (activityRequiredStates ?? 'progress, resolved, closed')
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean);
+  const progressKeyword = statesList[0] || 'progress';
+  const resolvedKeyword = statesList[1] || 'resolve';
+
+  const resolvedCheckLogs = logsLower
+    .replace(/\bunresolved\b/g, '')
+    .replace(/\b(?:not|never|without(?:\s+entering)?)\s+resolved\b/g, '');
+
+  const prevNormalized = prevLower ? normalizeIncidentState(prevLower) : '';
+  const hasResolved =
+    prevNormalized === 'Resolved' ||
+    prevLower === '6' ||
+    prevLower.includes('resolve') ||
+    prevLower.includes('propose') ||
+    resolvedCheckLogs.includes(resolvedKeyword) ||
+    /\b(?:resolved|solve[- ]?propose(?:d)?|propose(?:d)?\s*solve|review|draft)\b/i.test(resolvedCheckLogs);
+
+  if (hasResolved) {
+    return false;
+  }
+
+  const prevIsProgress =
+    prevNormalized === 'In Progress' ||
+    prevNormalized === 'New' ||
+    prevNormalized === 'On Hold' ||
+    prevLower === '1' ||
+    prevLower === '2' ||
+    prevLower === '3' ||
+    /\b(?:progress|active|open|work(?:ing)?|new|hold)\b/i.test(prevLower);
+
+  const logsHaveProgress =
+    logsLower.includes(progressKeyword) ||
+    /\b(?:in[- ]?progress|work in progress|active|open|new|->\s*closed|state\s*(?:changed\s*)?(?:to|:)\s*closed)\b/i.test(logsLower);
+
+  return prevIsProgress || logsHaveProgress;
+}

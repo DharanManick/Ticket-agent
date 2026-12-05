@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Ticket, AuditRule, TicketAuditReport, AuditHistoricalRun, CiCombination, OverallTicketAuditRule, ChatMessage } from './types';
+import { Ticket, AuditRule, TicketAuditReport, AuditHistoricalRun, CiCombination, OverallTicketAuditRule, ChatMessage, hasBypassedResolvedBuffer } from './types';
 import { defaultAuditRules } from './defaultRules';
 import { defaultCiCombinations } from './defaultCiMatrix';
 import { defaultResolutionQuestions } from './defaultResolutionQuestions';
@@ -922,10 +922,7 @@ export default function App() {
   }, [reports, globalSearchTerm]);
 
   // Bypassed step calculation
-  const bypassedCount = reports.filter(r => {
-    const logs = r.ticket.activityLogs ? r.ticket.activityLogs.toLowerCase() : '';
-    return logs.includes('progress') && logs.includes('confirm') && !logs.includes('propose');
-  }).length;
+  const bypassedCount = reports.filter(r => hasBypassedResolvedBuffer(r.ticket)).length;
 
   // Auto save audited batches for future monitoring and statistics review
   const saveToHistoryLog = (reportsList: TicketAuditReport[], showCelebration = false) => {
@@ -2294,7 +2291,10 @@ export default function App() {
                   <AuditDetails 
                     reports={reports} 
                     selectedTicketNumber={selectedTicketNumber} 
-                    onSelectTicketNumber={setSelectedTicketNumber} 
+                    onSelectTicketNumber={(incNum) => {
+                      setSelectedTicketNumber(incNum);
+                      setActiveTab('workspace');
+                    }}
                     triggerPopup={triggerPopup}
                     tickets={tickets}
                     onUpdateTickets={(newTickets: any[], shouldReAudit = false) => {
@@ -2474,7 +2474,10 @@ export default function App() {
                   <AIChatInspector 
                     reports={reports} 
                     selectedTicketNumber={selectedTicketNumber} 
-                    onSelectTicketNumber={setSelectedTicketNumber} 
+                    onSelectTicketNumber={(incNum) => {
+                      setSelectedTicketNumber(incNum);
+                      setActiveTab('workspace');
+                    }}
                     triggerPopup={triggerPopup}
                     messages={chatMessages}
                     setMessages={setChatMessages}

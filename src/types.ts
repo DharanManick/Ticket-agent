@@ -419,4 +419,7 @@ export function isEmpathyEligibleTicket(t: any): boolean {
   return true;
 }
 
+export { hasBypassedResolvedBuffer, normalizeIncidentState, stripAuditBotNotes } from '../lib/classification';
+
+
 
