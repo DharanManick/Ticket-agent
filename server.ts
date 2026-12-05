@@ -165,7 +165,7 @@ app.get('/api/health', (req, res) => {
     services: {
       geminiConfigured: isApiKeyConfigured,
       geminiModel: process.env.GEMINI_MODEL || AI_CONFIG.PRIMARY_MODEL,
-      servicenowInstance: snowCreds.instanceName || 'dev12000',
+      servicenowInstance: snowCreds.instanceName || '',
       servicenowOnlyResolved: snowCreds.onlyResolved ?? true,
       autoSyncActive: snowCreds.autoFetchEnabled ?? true
     }
@@ -6587,8 +6587,15 @@ app.post('/api/servicenow/credentials', (req, res) => {
       trackedGroups
     } = req.body;
     
+    const resolvedInstanceName = (instanceName !== undefined && String(instanceName).trim() !== '')
+      ? String(instanceName).trim()
+      : (storedServiceNowCredentials.instanceName || '');
+    const resolvedUsername = (username !== undefined && String(username).trim() !== '')
+      ? String(username).trim()
+      : (storedServiceNowCredentials.username || '');
+
     // Automatically set useSimulator to false if they are configuring real corporate credentials
-    const isDefaultOrMock = (!instanceName || instanceName === 'dev12000' || instanceName.includes('dev12000')) && (!username || username === 'admin');
+    const isDefaultOrMock = (!resolvedInstanceName || resolvedInstanceName === 'dev12000' || resolvedInstanceName.includes('dev12000')) && (!resolvedUsername || resolvedUsername === 'admin');
     const resolvedUseSimulator = useSimulator !== undefined ? useSimulator : isDefaultOrMock;
     const limitIsOff = isFetchLimitOff(limit);
     const resolvedLimit = limitIsOff ? 0 : (parseInt(String(limit), 10) || 10);
@@ -6604,8 +6611,8 @@ app.post('/api/servicenow/credentials', (req, res) => {
           : (process.env.SERVICENOW_PASSWORD || ''));
 
     storedServiceNowCredentials = {
-      instanceName: instanceName || 'dev12000',
-      username: username || 'admin',
+      instanceName: resolvedInstanceName,
+      username: resolvedUsername,
       password: resolvedPassword,
       limit: resolvedLimit,
       syncType: syncType || 'all',
@@ -6866,9 +6873,12 @@ app.get('/api/servicenow/nav-to-ticket', (req, res) => {
     const incNumber = String(req.query.incNumber || '').trim();
     const sysId = String(req.query.sysId || '').trim();
 
-    const effectiveInstance = storedServiceNowCredentials.instanceName || process.env.SERVICENOW_INSTANCE || 'dev423209';
-    const effectiveUser = storedServiceNowCredentials.username || process.env.SERVICENOW_USERNAME || 'admin';
+    const effectiveInstance = (storedServiceNowCredentials.instanceName || process.env.SERVICENOW_INSTANCE || '').trim();
+    const effectiveUser = (storedServiceNowCredentials.username || process.env.SERVICENOW_USERNAME || '').trim();
     const effectivePass = storedServiceNowCredentials.password || process.env.SERVICENOW_PASSWORD || '';
+    if (!effectiveInstance) {
+      return res.status(400).send('ServiceNow instance is not configured. Configure SERVICENOW_INSTANCE in .env or Connection Setup.');
+    }
 
     const cleanUrl = effectiveInstance.replace(/\/+$/, '');
     const instanceHost = cleanUrl.startsWith('http') ? cleanUrl : `https://${cleanUrl}.service-now.com`;

@@ -53,10 +53,10 @@ export const ConnectionSetup: React.FC<ConnectionSetupProps> = ({
   const [activeSubTab, setActiveSubTab] = useState<'rest' | 'upload' | 'metrics'>('rest');
   const [selectedMetricGroup, setSelectedMetricGroup] = useState<string>('DEFAULT');
   
-  // Credentials
-  const [instanceName, setInstanceName] = useState(() => localStorage.getItem('gov_snow_instance') || 'dev423209');
-  const [username, setUsername] = useState(() => localStorage.getItem('gov_snow_user') || 'admin');
-  const [password, setPassword] = useState(() => localStorage.getItem('gov_snow_pass') || 'BrwYffM0%X*1');
+  // Credentials (populated dynamically from /api/servicenow/credentials or user input)
+  const [instanceName, setInstanceName] = useState(() => localStorage.getItem('gov_snow_instance') || '');
+  const [username, setUsername] = useState(() => localStorage.getItem('gov_snow_user') || '');
+  const [password, setPassword] = useState(() => localStorage.getItem('gov_snow_pass') || '');
   const [showPassword, setShowPassword] = useState(false);
   
   // Limits & Scope

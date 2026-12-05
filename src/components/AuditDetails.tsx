@@ -2514,7 +2514,7 @@ export default function AuditDetails({
 
     // Persist permanently to server and live ServiceNow Table API
     try {
-      const rawInstance = localStorage.getItem('gov_snow_instance') || 'dev12000';
+      const rawInstance = localStorage.getItem('gov_snow_instance') || '';
       const cleanInstance = rawInstance.replace(/^https?:\/\//, '').replace(/\.service-now\.com.*$/, '').trim();
       const res = await fetch('/api/servicenow/incident/append-activity-log', {
         method: 'POST',

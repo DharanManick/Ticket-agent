@@ -154,11 +154,13 @@ router.post('/dispatch', async (req: Request, res: Response) => {
       logs.push(`${timestamp()} [TEAMS] Constructing Adaptive Card v1.4 for Assignee DM targeting <${assigneeEmail}>...`);
       
       const assigneeName = incidentPayload.assignee || "Incident Assignee";
-      const rawInstance = (process.env.SERVICENOW_INSTANCE || 'https://dev423209.service-now.com').replace(/^https?:\/\//, '').replace(/\.service-now\.com.*$/, '').replace(/\/+$/, '').trim() || 'dev423209';
-      const snowHost = rawInstance.includes('.') ? rawInstance : `${rawInstance}.service-now.com`;
-      const directSnowUrl = incidentPayload.incNumber
-        ? `https://${snowHost}/nav_to.do?uri=${encodeURIComponent(`incident.do?sysparm_query=number=${incidentPayload.incNumber}`)}`
-        : `https://${snowHost}`;
+      const rawInstance = (process.env.SERVICENOW_INSTANCE || '').replace(/^https?:\/\//, '').replace(/\.service-now\.com.*$/, '').replace(/\/+$/, '').trim();
+      const snowHost = rawInstance ? (rawInstance.includes('.') ? rawInstance : `${rawInstance}.service-now.com`) : '';
+      const directSnowUrl = snowHost
+        ? (incidentPayload.incNumber
+            ? `https://${snowHost}/nav_to.do?uri=${encodeURIComponent(`incident.do?sysparm_query=number=${incidentPayload.incNumber}`)}`
+            : `https://${snowHost}`)
+        : '';
 
       const assigneeCardPayload = {
         type: "message",
@@ -214,11 +216,11 @@ router.post('/dispatch', async (req: Request, res: Response) => {
                 }
               ],
               actions: [
-                {
+                ...(directSnowUrl ? [{
                   type: "Action.OpenUrl",
                   title: `Open ${incidentPayload.incNumber || 'Ticket'} in ServiceNow`,
                   url: directSnowUrl
-                },
+                }] : []),
                 {
                   type: "Action.Submit",
                   title: "Acknowledge SLA Audit Alert",
@@ -639,31 +641,40 @@ router.post('/dispatch-group-digest', async (req: Request, res: Response) => {
     const groupName = assignmentGroup && assignmentGroup !== 'ALL' ? assignmentGroup : 'All Monitored Assignment Groups';
     const managerEmail = targetManagerEmail || 'manager@company.com';
 
-    const rawInstance = (process.env.SERVICENOW_INSTANCE || 'https://dev423209.service-now.com').replace(/^https?:\/\//, '').replace(/\.service-now\.com.*$/, '').replace(/\/+$/, '').trim() || 'dev423209';
-    const snowHost = rawInstance.includes('.') ? rawInstance : `${rawInstance}.service-now.com`;
+    const rawInstance = (process.env.SERVICENOW_INSTANCE || '').replace(/^https?:\/\//, '').replace(/\.service-now\.com.*$/, '').replace(/\/+$/, '').trim();
+    const snowHost = rawInstance ? (rawInstance.includes('.') ? rawInstance : `${rawInstance}.service-now.com`) : '';
 
     const rowsHtml = failingTickets.map(r => {
       const t = r.ticket || {};
       const score = r.percentage ?? 0;
       const scoreColor = score < 50 ? '#ef4444' : (score < 75 ? '#f59e0b' : '#10b981');
-      const directUrl = t.incNumber
-        ? `https://${snowHost}/nav_to.do?uri=${encodeURIComponent(`incident.do?sysparm_query=number=${t.incNumber}`)}`
-        : `https://${snowHost}`;
+      const directUrl = snowHost
+        ? (t.incNumber
+            ? `https://${snowHost}/nav_to.do?uri=${encodeURIComponent(`incident.do?sysparm_query=number=${t.incNumber}`)}`
+            : `https://${snowHost}`)
+        : '';
 
       const infractions = Array.isArray(r.details) 
         ? r.details.filter((d: any) => d.rating === 'Fail' || d.score < d.maxScore).map((d: any) => d.ruleName || d.metricKey).slice(0, 3).join(', ')
         : (r.generalComments || 'Failed baseline quality checklist');
 
+      const incCellHtml = directUrl
+        ? `<a href="${directUrl}" style="color: #2563eb; text-decoration: underline;" target="_blank">${t.incNumber || 'N/A'}</a>`
+        : `<span>${t.incNumber || 'N/A'}</span>`;
+      const actionCellHtml = directUrl
+        ? `<a href="${directUrl}" style="display: inline-block; padding: 4px 8px; font-size: 11px; background: #2563eb; color: #ffffff; text-decoration: none; border-radius: 4px;" target="_blank">Open in ServiceNow</a>`
+        : `<span style="font-size: 11px; color: #64748b;">Instance unconfigured</span>`;
+
       return `
         <tr style="border-bottom: 1px solid #e2e8f0;">
           <td style="padding: 10px; font-weight: bold; font-family: monospace;">
-            <a href="${directUrl}" style="color: #2563eb; text-decoration: underline;" target="_blank">${t.incNumber || 'N/A'}</a>
+            ${incCellHtml}
           </td>
           <td style="padding: 10px; font-weight: 500;">${t.assignee || 'Unassigned'}</td>
           <td style="padding: 10px; color: ${scoreColor}; font-weight: bold;">${score}%</td>
           <td style="padding: 10px; font-size: 12px; color: #475569;">${infractions || 'Checklist discrepancy'}</td>
           <td style="padding: 10px;">
-            <a href="${directUrl}" style="display: inline-block; padding: 4px 8px; font-size: 11px; background: #2563eb; color: #ffffff; text-decoration: none; border-radius: 4px;" target="_blank">Open in ServiceNow</a>
+            ${actionCellHtml}
           </td>
         </tr>
       `;

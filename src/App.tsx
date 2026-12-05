@@ -1418,9 +1418,9 @@ export default function App() {
   const disableBackgroundSync = async () => {
     localStorage.setItem('gov_snow_auto_sync', 'false');
     try {
-      const gInst = localStorage.getItem('gov_snow_instance') || 'dev12000';
-      const gUser = localStorage.getItem('gov_snow_user') || 'admin';
-      const gPass = localStorage.getItem('gov_snow_pass') || 'admin';
+      const gInst = localStorage.getItem('gov_snow_instance') || undefined;
+      const gUser = localStorage.getItem('gov_snow_user') || undefined;
+      const gPass = localStorage.getItem('gov_snow_pass') || undefined;
       const rawGLimit = localStorage.getItem('gov_snow_limit');
       const gLimit = (rawGLimit === '0' || rawGLimit?.toLowerCase() === 'off') ? 0 : Number(rawGLimit || '10');
       const gType = localStorage.getItem('gov_snow_sync_type') || 'tickets';
