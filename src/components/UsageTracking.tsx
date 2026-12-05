@@ -308,8 +308,8 @@ export const UsageTracking: React.FC<UsageTrackingProps> = ({ triggerPopup }) =>
               </span>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs font-mono">
+            <div className="w-full max-w-full overflow-x-auto">
+              <table className="w-full min-w-[760px] text-left border-collapse text-xs font-mono">
                 <thead>
                   <tr className="bg-[#141720] border-b border-[#2A2D35] text-gray-400 uppercase tracking-wider text-[10px]">
                     <th className="p-3">Timestamp</th>
@@ -375,8 +375,8 @@ export const UsageTracking: React.FC<UsageTrackingProps> = ({ triggerPopup }) =>
               </span>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs font-mono">
+            <div className="w-full max-w-full overflow-x-auto">
+              <table className="w-full min-w-[760px] text-left border-collapse text-xs font-mono">
                 <thead>
                   <tr className="bg-[#141720] border-b border-[#2A2D35] text-gray-400 uppercase tracking-wider text-[10px]">
                     <th className="p-3">Timestamp</th>

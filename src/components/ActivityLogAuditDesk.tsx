@@ -2549,7 +2549,7 @@ ${analysis.remediationAdvice.map((a, i) => `${i + 1}. ${a}`).join('\n')}
                 <div className="flex items-center justify-between text-[11px] font-mono text-indigo-400 font-bold uppercase tracking-wider">
                   <span className="flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                    AI Auditor Reasoning (Gemini 3.8 Flash)
+                    AI Auditor Reasoning (gemini-4-hydrogen)
                   </span>
                   {explainingIncident.similarityScore !== undefined && (
                     <span className="text-[10px] text-gray-400 font-normal">

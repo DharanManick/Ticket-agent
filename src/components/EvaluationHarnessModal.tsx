@@ -143,7 +143,7 @@ export const EvaluationHarnessModal: React.FC<EvaluationHarnessModalProps> = ({
                 </h2>
                 <span className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                  Gemini 3.8 Flash Benchmarked
+                  {report?.model_evaluated || 'gemini-4-hydrogen'} Benchmarked
                 </span>
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
@@ -231,7 +231,7 @@ export const EvaluationHarnessModal: React.FC<EvaluationHarnessModalProps> = ({
                 )}
               </div>
               <div className="text-[10px] text-muted-foreground font-semibold mt-0.5 font-mono truncate">
-                {report?.model_evaluated || 'Gemini 3.8 Flash'}
+                {report?.model_evaluated || 'gemini-4-hydrogen'}
               </div>
             </div>
           </div>

@@ -625,7 +625,7 @@ export default function RulesEditor({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="w-full max-w-full overflow-x-auto">
           <table className="w-full text-left border-collapse min-w-[900px]">
             <thead>
               <tr className="border-b border-[#2A2D35] bg-[#0A0C0F] text-gray-400 font-mono text-[9px] uppercase tracking-wider">

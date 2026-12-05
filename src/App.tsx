@@ -71,6 +71,7 @@ import UsageTracking from './components/UsageTracking';
 import { EvaluationHarnessModal } from './components/EvaluationHarnessModal';
 import { useTheme } from './components/ThemeProvider';
 import { ThemeToggle } from './components/ThemeToggle';
+import { AI_CONFIG } from './aiConfig';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'trends' | 'workspace' | 'assignees' | 'history' | 'rules' | 'ciMatrix' | 'chatbot' | 'resolutionConfig' | 'overallRules' | 'about' | 'alertsConfig' | 'uploadHub' | 'activityLog' | 'servicenowTest' | 'connectionSetup' | 'usage' | 'assignmentGroups'>(() => {
@@ -108,6 +109,10 @@ export default function App() {
   
   const { theme, resolvedTheme, setTheme, toggleTheme } = useTheme();
   const [isTransitioningTheme, setIsTransitioningTheme] = useState(false);
+  const [liveModels, setLiveModels] = useState<{ llm: string; embedding: string }>({
+    llm: AI_CONFIG.PRIMARY_MODEL,
+    embedding: AI_CONFIG.EMBEDDING_MODEL
+  });
 
   // Connect to zero-lag Server-Sent Events (SSE) push stream
   useRealtimeEvents();
@@ -137,6 +142,19 @@ export default function App() {
       } catch (err) {
         console.warn('Could not sync user profile from backend, using local cache:', err);
       }
+
+      try {
+        const healthRes = await fetch('/api/health');
+        if (healthRes.ok) {
+          const healthData = await healthRes.json();
+          if (healthData?.services) {
+            setLiveModels({
+              llm: healthData.services.geminiModel || AI_CONFIG.PRIMARY_MODEL,
+              embedding: healthData.services.geminiEmbeddingModel || AI_CONFIG.EMBEDDING_MODEL
+            });
+          }
+        }
+      } catch (e) {}
 
       try {
         const snowRes = await fetch('/api/servicenow/credentials');
@@ -1546,11 +1564,11 @@ export default function App() {
       <aside className={`border-r border-border bg-card flex flex-col shrink-0 transition-all duration-300 ${isSidebarExpanded ? 'w-64' : 'w-16'}`}>
         
         {isSidebarExpanded ? (
-          <div className="p-4 border-b border-border flex items-center justify-between">
+          <div className="px-3 py-3.5 border-b border-border flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="w-3 h-3 bg-blue-500 rounded-sm shrink-0"></span>
+              <span className="w-2.5 h-2.5 bg-blue-500 rounded-sm shrink-0"></span>
               <div className="min-w-0">
-                <h1 className="text-xs font-bold uppercase tracking-wider text-foreground truncate">
+                <h1 className="text-[11px] font-bold uppercase tracking-wide text-foreground leading-tight whitespace-nowrap">
                   Ticket Quality Audit
                 </h1>
                 <p className="text-[9px] uppercase tracking-widest text-muted-foreground font-mono mt-0.5 truncate">SNOW COMPLIANCE SUITE</p>
@@ -1833,6 +1851,20 @@ export default function App() {
                     </span>
                   )}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('about')}
+                  title="About Portal & Architecture"
+                  className={`w-full p-2 rounded-lg text-xs font-semibold flex items-center transition-all cursor-pointer ${
+                    activeTab === 'about'
+                      ? 'bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-600/15 dark:text-blue-400 dark:border-blue-600/30 font-bold'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-muted border border-transparent'
+                  } ${isSidebarExpanded ? '' : 'justify-center'}`}
+                >
+                  <BookOpen className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                  {isSidebarExpanded && <span className="ml-2 truncate">About Portal</span>}
+                </button>
               </div>
             )}
           </div>
@@ -1919,13 +1951,13 @@ export default function App() {
       </aside>
 
       {/* 2. Right Workspace Section */}
-      <section className="flex-1 flex flex-col h-full overflow-hidden">
+      <section className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
         
         {/* Dynamic Header Tickers & Actions Area */}
-        <header className="h-20 border-b border-border bg-card px-8 flex items-center justify-between shrink-0">
+        <header className="min-h-20 py-2.5 border-b border-border bg-card px-4 xl:px-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
           
           {/* Analytics Tickers */}
-          <div className="flex gap-8 xl:gap-12 shrink-0">
+          <div className="flex items-center gap-4 xl:gap-8 shrink-0">
             <div>
               <div className="text-[9px] text-muted-foreground uppercase mb-0.5 font-mono tracking-wider">Audit Analysis Score</div>
               <div className={`text-xl font-mono font-bold leading-tight ${avgSla >= 90 ? 'text-green-500' : avgSla >= 75 ? 'text-amber-500' : 'text-red-500'}`}>
@@ -1949,7 +1981,7 @@ export default function App() {
           </div>
 
           {/* Global Ticket Search Bar */}
-          <div className="flex-1 max-w-xs md:max-w-sm lg:max-w-md mx-4 relative" id="global-ticket-search-bar">
+          <div className="flex-1 min-w-[200px] max-w-xs lg:max-w-sm relative" id="global-ticket-search-bar">
             <div className="relative flex items-center">
               <Search className="absolute left-3.5 h-4 w-4 text-muted-foreground pointer-events-none" />
               <input
@@ -1992,7 +2024,7 @@ export default function App() {
           </div>
 
           {/* Meaningful Executions Panel */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-end gap-2 max-w-full">
             {reports.length > 0 && (
               <>
                 <button
@@ -2240,6 +2272,8 @@ export default function App() {
 
                   <MetricCards 
                     reports={reports} 
+                    llmModel={liveModels.llm}
+                    embeddingModel={liveModels.embedding}
                     onSelectTicket={(incNum) => {
                       setSelectedTicketNumber(incNum);
                       setActiveTab('workspace');
@@ -2485,7 +2519,7 @@ export default function App() {
         {/* Corporate bottom credit */}
         <footer className="border-t border-slate-200 dark:border-[#2A2D35] py-3.5 px-8 text-center text-[9.5px] font-mono text-slate-500 dark:text-gray-500 flex justify-between bg-white dark:bg-[#15171C]">
           <span>ServiceNow Operational Security & Governance Platform &copy; 2026. Audit logs persisted.</span>
-          <span>SaaS Orchestrator: Gemini 3.8 Flash | Real-Time Audit Integrity Status: Online</span>
+          <span>SaaS Orchestrator: {liveModels.llm} | Real-Time Audit Integrity Status: Online</span>
         </footer>
       </section>
 

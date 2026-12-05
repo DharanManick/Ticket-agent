@@ -7,7 +7,7 @@ import os from 'os';
 import crypto from 'crypto';
 import { URL } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import dotenv from 'dotenv';
 import nodemailer from 'nodemailer';
 import alertController from './src/alertController';
@@ -165,6 +165,7 @@ app.get('/api/health', (req, res) => {
     services: {
       geminiConfigured: isApiKeyConfigured,
       geminiModel: process.env.GEMINI_MODEL || AI_CONFIG.PRIMARY_MODEL,
+      geminiEmbeddingModel: process.env.GEMINI_EMBEDDING_MODEL || AI_CONFIG.EMBEDDING_MODEL,
       servicenowInstance: snowCreds.instanceName || '',
       servicenowOnlyResolved: snowCreds.onlyResolved ?? true,
       autoSyncActive: snowCreds.autoFetchEnabled ?? true
@@ -384,6 +385,7 @@ async function callGeminiGenerateWithFallback(
     contents: any;
     config?: any;
     model?: string;
+    fastThinking?: boolean;
   },
   context: string = "gemini-call"
 ): Promise<any> {
@@ -391,7 +393,8 @@ async function callGeminiGenerateWithFallback(
     return null;
   }
 
-  const requestedModel = params.model || GEMINI_PRIMARY_MODEL;
+  const { fastThinking, ...genParams } = params;
+  const requestedModel = genParams.model || GEMINI_PRIMARY_MODEL;
   const modelCandidates = [requestedModel, GEMINI_PRIMARY_MODEL, ...AI_CONFIG.FALLBACK_MODELS];
   const now = Date.now();
   // Filter out any models currently under cooldown, but preserve full pool if all are in cooldown
@@ -401,7 +404,7 @@ async function callGeminiGenerateWithFallback(
   }
 
   // Ensure Gemini system prompt is applied for grounding, precision, and schema conformity
-  const effectiveConfig = { ...(params.config || {}) };
+  const effectiveConfig = { ...(genParams.config || {}) };
   if (!effectiveConfig.systemInstruction) {
     effectiveConfig.systemInstruction = GEMINI_SYSTEM_PROMPT;
   } else if (typeof effectiveConfig.systemInstruction === 'string' && !effectiveConfig.systemInstruction.includes('Gemini')) {
@@ -417,10 +420,13 @@ async function callGeminiGenerateWithFallback(
   for (let i = 0; i < uniqueModels.length; i++) {
     const candidateModel = uniqueModels[i];
     const startTime = Date.now();
+    const attemptConfig = (fastThinking && candidateModel.startsWith('gemini-4') && !effectiveConfig.thinkingConfig)
+      ? { ...effectiveConfig, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+      : effectiveConfig;
     try {
       const response = await ai.models.generateContent({
-        ...params,
-        config: effectiveConfig,
+        ...genParams,
+        config: attemptConfig,
         model: candidateModel
       });
       const latencyMs = Date.now() - startTime;
@@ -1663,6 +1669,7 @@ AUDIT REQUIREMENTS:
         const response = await callGeminiGenerateWithFallback({
           model: GEMINI_PRIMARY_MODEL,
           contents: prompt,
+          fastThinking: true,
           config: {
             responseMimeType: 'application/json',
             responseSchema: {
@@ -10041,6 +10048,7 @@ Verify spelling and capitalizations to align with user needs. Return the JSON ob
         const response = await callGeminiGenerateWithFallback({
           model: GEMINI_PRIMARY_MODEL,
           contents: prompt,
+          fastThinking: true,
           config: {
             systemInstruction: systemContext,
             responseMimeType: 'application/json',
@@ -10161,6 +10169,7 @@ Return the JSON directly with NO other introductory markdown, conversational pre
         const response = await callGeminiGenerateWithFallback({
           model: GEMINI_PRIMARY_MODEL,
           contents: prompt,
+          fastThinking: true,
           config: {
             systemInstruction: systemContext,
             responseMimeType: 'application/json',
@@ -10355,6 +10364,7 @@ Generate concrete, customized, high-accuracy values:
         const response = await callGeminiGenerateWithFallback({
           model: GEMINI_PRIMARY_MODEL,
           contents: prompt,
+          fastThinking: true,
           config: {
             systemInstruction: sysInstruction,
             responseMimeType: 'application/json',

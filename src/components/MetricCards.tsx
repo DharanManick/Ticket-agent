@@ -2,13 +2,16 @@ import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { TicketAuditReport } from '../types';
 import { ShieldCheck, AlertTriangle, XCircle, Users, Activity, CheckCircle, TrendingUp, BarChart3, BookOpen, ArrowRight, Cpu, Sparkles } from 'lucide-react';
+import { AI_CONFIG } from '../aiConfig';
 
 interface MetricCardsProps {
   reports: TicketAuditReport[];
+  llmModel?: string;
+  embeddingModel?: string;
   onSelectTicket?: (incNumber: string) => void;
 }
 
-export default function MetricCards({ reports, onSelectTicket }: MetricCardsProps) {
+export default function MetricCards({ reports, llmModel, embeddingModel, onSelectTicket }: MetricCardsProps) {
   const total = reports.length;
 
   // Dynamic compliance checks per category across all reports to identify top gaps sorted lowest first
@@ -163,13 +166,13 @@ export default function MetricCards({ reports, onSelectTicket }: MetricCardsProp
           <div className="flex items-center gap-2 px-3 py-1.5 bg-muted/60 border border-border rounded-lg">
             <span className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse" />
             <span className="text-[11px] font-mono font-bold text-muted-foreground">LLM Core:</span>
-            <span className="text-[11px] font-mono font-extrabold text-blue-600 dark:text-cyan-300">Gemini 3.8 Flash</span>
+            <span className="text-[11px] font-mono font-extrabold text-blue-600 dark:text-cyan-300">{llmModel || AI_CONFIG.PRIMARY_MODEL}</span>
           </div>
 
           <div className="flex items-center gap-2 px-3 py-1.5 bg-muted/60 border border-border rounded-lg">
             <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse" />
             <span className="text-[11px] font-mono font-bold text-muted-foreground">Embedding:</span>
-            <span className="text-[11px] font-mono font-extrabold text-purple-600 dark:text-purple-300">exp-03-07</span>
+            <span className="text-[11px] font-mono font-extrabold text-purple-600 dark:text-purple-300">{embeddingModel || AI_CONFIG.EMBEDDING_MODEL}</span>
           </div>
 
           <div className="flex items-center gap-2 px-3 py-1.5 bg-muted/60 border border-border rounded-lg">
