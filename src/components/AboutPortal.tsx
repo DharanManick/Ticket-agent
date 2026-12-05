@@ -27,7 +27,7 @@ import {
   Download,
   Image as ImageIcon
 } from 'lucide-react';
-const systemArchitectureImg = '/src/assets/images/audit_architecture_1780476874314.png';
+import systemArchitectureImg from '../assets/images/audit_architecture_1780476874314.png';
 
 interface AboutPortalProps {
   currentReportsCount: number;
